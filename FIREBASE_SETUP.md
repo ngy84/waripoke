@@ -38,14 +38,41 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 個人セッション: ログイン中のユーザー本人のみ読み書き可能
     match /users/{userId}/sessions/{sessionId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // 招待 URL による共有セッション（URL を知る人がログイン不要で共同編集可能）
+    match /sharedSessions/{shareId} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if shareId.size() >= 20
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 100
+        && request.resource.data.members is list
+        && request.resource.data.members.size() >= 2
+        && request.resource.data.members.size() <= 50;
+      allow delete: if false;
+
+      match /expenses/{expenseId} {
+        allow read: if true;
+        allow create, update: if request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 100
+          && request.resource.data.amountYen is int
+          && request.resource.data.amountYen > 0
+          && request.resource.data.payerId is string
+          && request.resource.data.participantIds is list;
+        allow delete: if true;
+      }
     }
   }
 }
 ```
 
-> このルールにより、ログイン中のユーザー本人のセッションデータ（`users/{uid}/sessions/{sessionId}`）のみが読み書き可能になります。
+> このルールにより、個人データは本人のみアクセス可能となり、招待 URL による共有セッションは全件一覧取得（`list`）を禁止したうえで、推測不能な共有 ID を知るメンバーのみ共同編集可能になります。
 
 ---
 

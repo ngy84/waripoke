@@ -12,6 +12,11 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+type Route =
+  | { kind: 'list' }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'shared'; shareId: string };
+
 initTheme();
 
 // Service Worker を登録（オフライン動作＆自動更新）
@@ -33,6 +38,7 @@ cloudSync.init();
 
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 let currentViewRefresh: (() => void) | null = null;
+let currentViewDispose: (() => void) | null = null;
 let pendingRefresh = false;
 
 function refreshCurrentViewSafely(): void {
@@ -85,28 +91,56 @@ function navigateToSession(sessionId: string): void {
   window.location.hash = `#/session/${encodeURIComponent(sessionId)}`;
 }
 
-function getSessionIdFromHash(): string | null {
-  const match = window.location.hash.match(/^#\/session\/([^/]+)$/);
-  return match ? decodeURIComponent(match[1]) : null;
+function navigateToSharedSession(shareId: string): void {
+  window.location.hash = `#/shared/${encodeURIComponent(shareId)}`;
+}
+
+function parseRouteFromHash(): Route {
+  const hash = window.location.hash;
+  const sharedMatch = hash.match(/^#\/shared\/([^/]+)$/);
+  if (sharedMatch) {
+    return { kind: 'shared', shareId: decodeURIComponent(sharedMatch[1]) };
+  }
+  const sessionMatch = hash.match(/^#\/session\/([^/]+)$/);
+  if (sessionMatch) {
+    return { kind: 'session', sessionId: decodeURIComponent(sessionMatch[1]) };
+  }
+  return { kind: 'list' };
 }
 
 function renderRoute(): void {
   pendingRefresh = false;
-  const sessionId = getSessionIdFromHash();
-  if (sessionId) {
+  currentViewDispose?.();
+  currentViewDispose = null;
+
+  const route = parseRouteFromHash();
+  if (route.kind === 'shared') {
     const handle = renderSessionDetailView({
       root: root!,
       repository,
-      sessionId,
-      onBack: navigateToList
+      sharedId: route.shareId,
+      onBack: navigateToList,
+      onNavigateShared: navigateToSharedSession
     });
     currentViewRefresh = handle.refresh;
+    currentViewDispose = handle.dispose;
+  } else if (route.kind === 'session') {
+    const handle = renderSessionDetailView({
+      root: root!,
+      repository,
+      sessionId: route.sessionId,
+      onBack: navigateToList,
+      onNavigateShared: navigateToSharedSession
+    });
+    currentViewRefresh = handle.refresh;
+    currentViewDispose = handle.dispose;
   } else {
     const handle = renderSessionListView({
       root: root!,
       repository,
       cloudSync,
       onOpenSession: navigateToSession,
+      onOpenSharedSession: navigateToSharedSession,
       canInstallPwa: () => deferredInstallPrompt !== null,
       onRequestInstallPwa: async () => {
         if (!deferredInstallPrompt) return;
@@ -118,6 +152,7 @@ function renderRoute(): void {
       }
     });
     currentViewRefresh = handle.refresh;
+    currentViewDispose = handle.dispose ?? null;
   }
 }
 

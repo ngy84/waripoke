@@ -118,4 +118,44 @@ describe('SessionRepository', () => {
     repo.upsertSession(base);
     expect(events).toEqual(['upsert:s1', 'delete:s1']);
   });
+
+  it('sharedId の保存・復元および syncSharedBookmark の重複防止と不要通知抑止ができる', () => {
+    const repo = new SessionRepository(storage);
+    const events: string[] = [];
+    repo.onMutation((e) => {
+      events.push(e.type === 'upsert' ? `upsert:${e.session.id}` : `delete:${e.sessionId}`);
+    });
+
+    const shared: SplitSession = {
+      id: 'shared_abc12345678901234567890',
+      sharedId: 'abc12345678901234567890',
+      title: '共有旅行',
+      members: [
+        { id: 'm1', name: '太郎' },
+        { id: 'm2', name: '花子' }
+      ],
+      expenses: [],
+      roundingUnit: 10,
+      settledTransferKeys: [],
+      isArchived: false,
+      createdAt: 1000,
+      updatedAt: 2000
+    };
+
+    const first = repo.syncSharedBookmark(shared);
+    expect(first.sharedId).toBe('abc12345678901234567890');
+    expect(repo.getSessionBySharedId('abc12345678901234567890')?.title).toBe('共有旅行');
+    expect(events).toHaveLength(1);
+
+    // 同一内容で再度呼んでも無駄な mutation イベントは発火しない
+    repo.syncSharedBookmark(shared);
+    expect(events).toHaveLength(1);
+
+    // タイトル変更があれば既存ローカル ID を維持したまま更新される
+    const updated = repo.syncSharedBookmark({ ...shared, title: '共有旅行（更新）', updatedAt: 3000 });
+    expect(updated.id).toBe(first.id);
+    expect(repo.loadSessions()).toHaveLength(1);
+    expect(repo.getSessionBySharedId('abc12345678901234567890')?.title).toBe('共有旅行（更新）');
+    expect(events).toHaveLength(2);
+  });
 });

@@ -2058,6 +2058,48 @@ input:focus-visible {
   }
 }
 
+/* ===== 招待 URL 共同編集 UI ===== */
+.shared-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--wp-radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--wp-primary-subtle);
+  color: var(--wp-on-primary-subtle);
+  border: 1px solid var(--wp-divider);
+  flex-shrink: 0;
+}
+
+.share-url-input {
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--wp-text-secondary);
+  background: var(--wp-surface);
+}
+
+.shared-state-back-btn {
+  margin-top: 20px;
+}
+
+@media (max-width: 500px) {
+  .detail-toolbar {
+    gap: 6px;
+  }
+
+  .detail-toolbar-action {
+    width: 36px;
+    padding: 0;
+  }
+
+  .detail-toolbar-action-label {
+    display: none;
+  }
+}
+
 @keyframes pulse-dot {
   0%,
   100% {

@@ -1,4 +1,10 @@
 import type { CloudSyncManager, CloudSyncState } from '../data/cloudSyncManager';
+import { isFirebaseConfigured } from '../data/firebaseClient';
+import {
+  buildShareUrl,
+  formatSharedError,
+  publishSessionAsShared
+} from '../data/sharedSessionService';
 import {
   generateId,
   type Expense,
@@ -31,6 +37,7 @@ function createModal(title: string, onClose?: () => void): ModalHandle {
     backdrop.remove();
     window.removeEventListener('keydown', onKeyDown);
     onClose?.();
+    window.dispatchEvent(new CustomEvent('waripoke:modal-closed'));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -964,6 +971,10 @@ export function openHelpDialog(): void {
       desc: 'すべての精算が終わったらセッションを完了にすると、「完了済み」タブへ移動して一覧がすっきりします。'
     },
     {
+      title: '招待 URL で複数人と共同編集',
+      desc: '詳細画面の「共有」ボタンから招待 URL を発行して LINE 等で送ると、受け取ったメンバーはログイン不要でリアルタイムに立て替えを追加できます。'
+    },
+    {
       title: 'オフライン動作＆Google 同期',
       desc: 'ログインなしでもオフライン完結で使えます。ヘッダーから Google アカウントでログインすると、PC・スマホ間でリアルタイム同期されます。'
     }
@@ -1015,4 +1026,226 @@ export function openHelpDialog(): void {
       onClick: () => modal.close()
     })
   );
+}
+
+async function copyStringToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fallback below
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    textarea.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function openShareSessionDialog(options: {
+  session: SplitSession;
+  onPublished?: (shareId: string) => void;
+}): void {
+  const { session, onPublished } = options;
+  const modal = createModal('共同編集・招待リンク');
+
+  let currentShareId: string | undefined = session.sharedId;
+  let publishing = false;
+  let errorMessage: string | null = null;
+
+  const renderContent = () => {
+    modal.body.replaceChildren();
+    modal.footer.replaceChildren();
+
+    if (!isFirebaseConfigured()) {
+      modal.body.append(
+        el('div', { className: 'account-notice-card' }, [
+          el('div', { className: 'account-notice-head' }, [
+            createIcon('cloudOff', 18),
+            el('strong', { text: 'Firebase 設定が未完了です' })
+          ]),
+          el('p', {
+            className: 'account-desc',
+            text: '複数人での共同編集リンクを使うには、Firebase（Firestore）の設定が必要です。FIREBASE_SETUP.md を参考に環境変数と firestore.rules を設定してください。'
+          })
+        ])
+      );
+      modal.footer.append(
+        el('button', {
+          className: 'btn btn-primary btn-md',
+          text: '閉じる',
+          attrs: { type: 'button' },
+          onClick: () => modal.close()
+        })
+      );
+      return;
+    }
+
+    if (!currentShareId) {
+      modal.body.append(
+        el('div', { className: 'account-intro-card' }, [
+          el('div', { className: 'account-notice-head' }, [
+            createIcon('link', 18),
+            el('strong', { text: '招待 URL でみんなと共同編集' })
+          ]),
+          el('p', {
+            className: 'account-desc',
+            text: `「${session.title}」の招待 URL を発行します。URL を受け取ったメンバーはログイン不要で立て替えの追加・編集・精算確認がリアルタイムにできます。`
+          }),
+          el('ul', { className: 'account-benefits' }, [
+            el('li', { text: 'メンバーが同時に立て替えを入力しても上書き競合しません' }),
+            el('li', { text: 'URL を開いたメンバーのアプリ一覧にも自動で保存されます' }),
+            el('li', { text: '招待 URL は推測困難なランダム ID で発行されます' })
+          ])
+        ])
+      );
+
+      if (errorMessage) {
+        modal.body.appendChild(
+          el('div', { className: 'account-error-box', text: errorMessage })
+        );
+      }
+
+      modal.body.appendChild(
+        el(
+          'button',
+          {
+            className: 'btn btn-primary btn-lg account-google-btn',
+            attrs: { type: 'button', ...(publishing ? { disabled: 'true' } : {}) },
+            onClick: async () => {
+              if (publishing) return;
+              publishing = true;
+              errorMessage = null;
+              renderContent();
+              try {
+                const shareId = await publishSessionAsShared(session);
+                currentShareId = shareId;
+                publishing = false;
+                onPublished?.(shareId);
+                showToast('招待 URL を作成しました');
+                renderContent();
+              } catch (err) {
+                publishing = false;
+                errorMessage = formatSharedError(err);
+                renderContent();
+              }
+            }
+          },
+          [
+            createIcon('link', 17),
+            publishing ? '招待 URL を作成中...' : '招待 URL を作成する'
+          ]
+        )
+      );
+
+      modal.footer.append(
+        el('button', {
+          className: 'btn btn-text btn-md',
+          text: 'キャンセル',
+          attrs: { type: 'button' },
+          onClick: () => modal.close()
+        })
+      );
+      return;
+    }
+
+    const shareUrl = buildShareUrl(currentShareId);
+    const urlInput = el('input', {
+      className: 'input share-url-input',
+      attrs: {
+        type: 'text',
+        readonly: 'true',
+        value: shareUrl,
+        'aria-label': '招待 URL'
+      },
+      onClick: () => {
+        urlInput.select();
+      }
+    });
+
+    modal.body.append(
+      el('div', { className: 'account-intro-card' }, [
+        el('div', { className: 'account-notice-head' }, [
+          createIcon('link', 18),
+          el('strong', { text: '共有中（リアルタイム共同編集）' })
+        ]),
+        el('p', {
+          className: 'account-desc',
+          text: 'この URL を LINE グループ等に送ると、受け取ったメンバー全員がログイン不要で立て替え記録の追加・精算確認ができます。'
+        })
+      ]),
+      el('div', { className: 'field' }, [
+        el('label', { className: 'field-label', text: '招待 URL' }),
+        urlInput,
+        el('div', {
+          className: 'field-hint',
+          text: '※ URL を知っている人は誰でもこのセッションを編集できます。公開 SNS 等への貼り付けにご注意ください。'
+        })
+      ]),
+      el('div', { className: 'share-actions' }, [
+        el(
+          'button',
+          {
+            className: 'btn btn-outlined btn-lg',
+            attrs: { type: 'button' },
+            onClick: async () => {
+              const ok = await copyStringToClipboard(shareUrl);
+              showToast(ok ? '招待 URL をコピーしました' : 'コピーに失敗しました');
+            }
+          },
+          [createIcon('copy', 16), 'URL をコピー']
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-primary btn-lg',
+            attrs: { type: 'button' },
+            onClick: async () => {
+              const shareText = `【ワリポケ】「${session.title}」の割り勘に参加してください\n${shareUrl}`;
+              if (typeof navigator.share === 'function') {
+                try {
+                  await navigator.share({
+                    title: `【ワリポケ】${session.title}`,
+                    text: `「${session.title}」の立て替えを共同編集できます`,
+                    url: shareUrl
+                  });
+                  return;
+                } catch (err) {
+                  if (err instanceof DOMException && err.name === 'AbortError') {
+                    return;
+                  }
+                }
+              }
+              const ok = await copyStringToClipboard(shareText);
+              showToast(
+                ok ? '共有未対応のため招待文をコピーしました' : '共有できませんでした'
+              );
+            }
+          },
+          [createIcon('share', 16), 'LINE等で招待']
+        )
+      ])
+    );
+
+    modal.footer.append(
+      el('button', {
+        className: 'btn btn-primary btn-md',
+        text: '閉じる',
+        attrs: { type: 'button' },
+        onClick: () => modal.close()
+      })
+    );
+  };
+
+  renderContent();
 }

@@ -19,6 +19,7 @@ export interface PersistedSession {
   isArchived?: boolean;
   createdAt?: number;
   updatedAt?: number;
+  sharedId?: string;
   members?: Array<{ id?: unknown; name?: unknown }>;
   expenses?: Array<{
     id?: unknown;
@@ -39,7 +40,7 @@ export type SessionMutationEvent =
 export type SessionMutationListener = (event: SessionMutationEvent) => void;
 
 export function serializeSession(s: SplitSession): PersistedSession {
-  return {
+  const persisted: PersistedSession = {
     id: s.id,
     title: s.title,
     roundingStep: s.roundingUnit,
@@ -58,6 +59,10 @@ export function serializeSession(s: SplitSession): PersistedSession {
     })),
     settledTransferKeys: [...s.settledTransferKeys]
   };
+  if (typeof s.sharedId === 'string' && s.sharedId.length > 0) {
+    persisted.sharedId = s.sharedId;
+  }
+  return persisted;
 }
 
 export function parseSession(raw: unknown): SplitSession | null {
@@ -104,7 +109,7 @@ export function parseSession(raw: unknown): SplitSession | null {
     ? obj.settledTransferKeys.filter((k): k is string => typeof k === 'string')
     : [];
 
-  return {
+  const result: SplitSession = {
     id: obj.id,
     title: obj.title,
     members,
@@ -117,6 +122,10 @@ export function parseSession(raw: unknown): SplitSession | null {
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now
   };
+  if (typeof obj.sharedId === 'string' && obj.sharedId.length > 0) {
+    result.sharedId = obj.sharedId;
+  }
+  return result;
 }
 
 export class SessionRepository {
@@ -153,6 +162,43 @@ export class SessionRepository {
 
   getSession(sessionId: string): SplitSession | undefined {
     return this.loadSessions().find((s) => s.id === sessionId);
+  }
+
+  getSessionBySharedId(sharedId: string): SplitSession | undefined {
+    return this.loadSessions().find((s) => s.sharedId === sharedId);
+  }
+
+  /**
+   * 共有セッションの最新スナップショットをローカル一覧へブックマーク保存／更新する。
+   * 既存エントリがあればそのローカル ID を維持し、内容に変化がなければ無駄な同期通知を抑止する。
+   */
+  syncSharedBookmark(sharedSession: SplitSession): SplitSession {
+    const shareId = sharedSession.sharedId;
+    if (!shareId) return sharedSession;
+
+    const current = this.loadSessions();
+    const idx = current.findIndex((s) => s.sharedId === shareId);
+    const localId = idx >= 0 ? current[idx].id : `shared_${shareId}`;
+    const next: SplitSession = {
+      ...sharedSession,
+      id: localId,
+      sharedId: shareId
+    };
+
+    if (idx >= 0) {
+      const prevSerialized = JSON.stringify(serializeSession(current[idx]));
+      const nextSerialized = JSON.stringify(serializeSession(next));
+      if (prevSerialized === nextSerialized) {
+        return current[idx];
+      }
+      current[idx] = next;
+    } else {
+      current.unshift(next);
+    }
+
+    this.saveAll(current);
+    this.emitMutation({ type: 'upsert', session: next });
+    return next;
   }
 
   upsertSession(session: SplitSession): SplitSession {

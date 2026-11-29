@@ -1,5 +1,9 @@
 import type { CloudSyncManager } from '../data/cloudSyncManager';
 import type { SessionRepository } from '../data/sessionRepository';
+import {
+  formatSharedError,
+  updateSharedSessionMeta
+} from '../data/sharedSessionService';
 import { getEffectiveTheme, toggleTheme } from '../data/themePreference';
 import { calculateSettlement, formatYen } from '../logic/settlementCalculator';
 import {
@@ -11,9 +15,10 @@ import {
   openAccountDialog,
   openConfirmDialog,
   openHelpDialog,
-  openSessionEditorDialog
+  openSessionEditorDialog,
+  openShareSessionDialog
 } from './dialogs';
-import { el, openPopupMenu } from './dom';
+import { el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
 
 export interface SessionListViewOptions {
@@ -21,12 +26,14 @@ export interface SessionListViewOptions {
   repository: SessionRepository;
   cloudSync: CloudSyncManager;
   onOpenSession: (sessionId: string) => void;
+  onOpenSharedSession: (shareId: string) => void;
   canInstallPwa: () => boolean;
   onRequestInstallPwa: () => void;
 }
 
 export interface ViewHandle {
   refresh: () => void;
+  dispose?: () => void;
 }
 
 export function renderSessionListView(options: SessionListViewOptions): ViewHandle {
@@ -35,6 +42,7 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
     repository,
     cloudSync,
     onOpenSession,
+    onOpenSharedSession,
     canInstallPwa,
     onRequestInstallPwa
   } = options;
@@ -344,6 +352,7 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
       badgeKind = 'pending';
     }
 
+    const isShared = Boolean(session.sharedId);
     const menuBtn = el(
       'button',
       {
@@ -353,17 +362,34 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
           e.stopPropagation();
           openPopupMenu(menuBtn, [
             {
+              label: isShared ? '招待 URL を表示' : '共同編集・招待 URL を作成',
+              onSelect: () => {
+                openShareSessionDialog({
+                  session,
+                  onPublished: (shareId) => {
+                    repository.upsertSession({ ...session, sharedId: shareId });
+                    render();
+                  }
+                });
+              }
+            },
+            {
               label: '設定・メンバー編集',
               onSelect: () => {
                 openSessionEditorDialog({
                   existing: session,
                   onSave: (title, members, roundingUnit) => {
-                    repository.upsertSession({
+                    const updated = repository.upsertSession({
                       ...session,
                       title,
                       members,
                       roundingUnit
                     });
+                    if (updated.sharedId) {
+                      void updateSharedSessionMeta(updated.sharedId, updated).catch((err) => {
+                        showToast(formatSharedError(err));
+                      });
+                    }
                     render();
                   }
                 });
@@ -372,21 +398,30 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
             {
               label: session.isArchived ? '進行中に戻す' : '完了（アーカイブ）にする',
               onSelect: () => {
-                repository.upsertSession({
+                const updated = repository.upsertSession({
                   ...session,
                   isArchived: !session.isArchived
                 });
+                if (updated.sharedId) {
+                  void updateSharedSessionMeta(updated.sharedId, updated).catch((err) => {
+                    showToast(formatSharedError(err));
+                  });
+                }
                 render();
               }
             },
             {
-              label: '削除',
+              label: isShared ? '一覧から外す' : '削除',
               danger: true,
               onSelect: () => {
                 openConfirmDialog({
-                  title: 'セッションを削除しますか？',
-                  message: `「${session.title}」と中の記録（${session.expenses.length}件）をすべて削除します。`,
-                  confirmLabel: '削除',
+                  title: isShared
+                    ? '一覧から外しますか？'
+                    : 'セッションを削除しますか？',
+                  message: isShared
+                    ? `「${session.title}」をこの一覧から外します。共有先のデータ自体は削除されないため、招待 URL から再度開くことができます。`
+                    : `「${session.title}」と中の記録（${session.expenses.length}件）をすべて削除します。`,
+                  confirmLabel: isShared ? '一覧から外す' : '削除',
                   danger: true,
                   onConfirm: () => {
                     repository.deleteSession(session.id);
@@ -405,11 +440,23 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
       'article',
       {
         className: 'card session-card',
-        onClick: () => onOpenSession(session.id)
+        onClick: () => {
+          if (session.sharedId) {
+            onOpenSharedSession(session.sharedId);
+          } else {
+            onOpenSession(session.id);
+          }
+        }
       },
       [
         el('div', { className: 'session-card-top' }, [
           el('h2', { className: 'session-card-title', text: session.title }),
+          isShared
+            ? el('span', { className: 'shared-badge', attrs: { title: '共同編集リンク共有中' } }, [
+                createIcon('link', 11),
+                '共有中'
+              ])
+            : null,
           el('span', { className: `status-badge ${badgeKind}`, text: badgeText }),
           menuBtn
         ]),

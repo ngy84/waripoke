@@ -53,6 +53,8 @@ export interface SplitSession {
   isArchived: boolean;
   createdAt: number;
   updatedAt: number;
+  /** 招待 URL による共有セッション ID（未共有の個人セッションでは未定義） */
+  sharedId?: string;
 }
 
 export interface MemberBalance {

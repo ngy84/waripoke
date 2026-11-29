@@ -1,5 +1,12 @@
 import type { SessionRepository } from '../data/sessionRepository';
 import {
+  deleteSharedExpense,
+  formatSharedError,
+  subscribeSharedSession,
+  updateSharedSessionMeta,
+  upsertSharedExpense
+} from '../data/sharedSessionService';
+import {
   buildShareText,
   calculateSettlement,
   formatYen
@@ -15,7 +22,8 @@ import {
   openExpenseEditorDialog,
   openHelpDialog,
   openRoundingPickerDialog,
-  openSessionEditorDialog
+  openSessionEditorDialog,
+  openShareSessionDialog
 } from './dialogs';
 import { el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
@@ -23,8 +31,15 @@ import { createIcon } from './icons';
 export interface SessionDetailViewOptions {
   root: HTMLElement;
   repository: SessionRepository;
-  sessionId: string;
+  sessionId?: string;
+  sharedId?: string;
   onBack: () => void;
+  onNavigateShared: (shareId: string) => void;
+}
+
+export interface SessionDetailViewHandle {
+  refresh: () => void;
+  dispose: () => void;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -51,39 +66,220 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function renderSessionDetailView(options: SessionDetailViewOptions): {
-  refresh: () => void;
-} {
-  const { root, repository, sessionId, onBack } = options;
+export function renderSessionDetailView(
+  options: SessionDetailViewOptions
+): SessionDetailViewHandle {
+  const { root, repository, sessionId, sharedId, onBack, onNavigateShared } = options;
 
-  const loaded = repository.getSession(sessionId);
-  if (!loaded) {
-    showToast('セッションが見つかりませんでした');
-    onBack();
-    return { refresh: () => {} };
-  }
-
-  let session: SplitSession = loaded;
+  const isSharedMode = Boolean(sharedId);
+  let disposed = false;
+  let unsubscribeShared: (() => void) | null = null;
   let activeTab: 'expenses' | 'settlement' = 'expenses';
   let lastUsedPayerId: string | undefined;
 
-  const saveAndRender = (updated: SplitSession) => {
-    session = repository.upsertSession(updated);
-    render();
+  let session: SplitSession | null = null;
+  let loadState: 'ready' | 'loading' | 'not-found' | 'error' = 'ready';
+  let loadErrorMessage = '';
+
+  if (sharedId) {
+    const cached = repository.getSessionBySharedId(sharedId);
+    if (cached) {
+      session = cached;
+      loadState = 'ready';
+    } else {
+      loadState = 'loading';
+    }
+  } else if (sessionId) {
+    const loaded = repository.getSession(sessionId);
+    if (!loaded) {
+      showToast('セッションが見つかりませんでした');
+      onBack();
+      return { refresh: () => {}, dispose: () => {} };
+    }
+    session = loaded;
+    loadState = 'ready';
+  } else {
+    onBack();
+    return { refresh: () => {}, dispose: () => {} };
+  }
+
+  const renderPlaceholder = (title: string, desc: string, iconName: 'cloud' | 'cloudOff') => {
+    const stickyHeader = el('div', { className: 'detail-header-sticky' }, [
+      el('header', { className: 'detail-toolbar' }, [
+        el(
+          'button',
+          {
+            className: 'btn btn-icon-bordered',
+            attrs: { type: 'button', 'aria-label': '一覧へ戻る' },
+            onClick: onBack
+          },
+          [createIcon('arrowLeft', 17)]
+        ),
+        el('div', { className: 'detail-title-wrap' }, [
+          el('h1', { className: 'detail-title', text: '共有セッション' })
+        ])
+      ])
+    ]);
+
+    const main = el('main', { className: 'empty-state empty-state-page' }, [
+      el('div', { className: 'empty-icon-box' }, [createIcon(iconName, 24)]),
+      el('h2', { className: 'empty-title', text: title }),
+      el('p', { className: 'empty-sub', text: desc }),
+      loadState !== 'loading'
+        ? el('button', {
+            className: 'btn btn-primary btn-md shared-state-back-btn',
+            text: '一覧へ戻る',
+            attrs: { type: 'button' },
+            onClick: onBack
+          })
+        : null
+    ]);
+
+    root.replaceChildren(el('div', { className: 'app-shell' }, [stickyHeader, main]));
+  };
+
+  const persistMeta = (next: SplitSession) => {
+    if (sharedId) {
+      const optimistic: SplitSession = {
+        ...next,
+        sharedId,
+        updatedAt: Date.now()
+      };
+      session = optimistic;
+      repository.syncSharedBookmark(optimistic);
+      render();
+      void updateSharedSessionMeta(sharedId, optimistic).catch((err) => {
+        showToast(formatSharedError(err));
+      });
+    } else {
+      session = repository.upsertSession(next);
+      render();
+    }
+  };
+
+  const persistUpsertExpense = (expense: Expense, isEdit: boolean) => {
+    if (!session) return;
+    const updatedExpenses = isEdit
+      ? session.expenses.map((item) => (item.id === expense.id ? expense : item))
+      : [...session.expenses, expense];
+    const next: SplitSession = {
+      ...session,
+      expenses: updatedExpenses,
+      updatedAt: Date.now()
+    };
+
+    if (sharedId) {
+      session = { ...next, sharedId };
+      repository.syncSharedBookmark(session);
+      render();
+      void upsertSharedExpense(sharedId, expense).catch((err) => {
+        showToast(formatSharedError(err));
+      });
+    } else {
+      session = repository.upsertSession(next);
+      render();
+    }
+  };
+
+  const persistDeleteExpense = (target: Expense) => {
+    if (!session) return;
+    const next: SplitSession = {
+      ...session,
+      expenses: session.expenses.filter((item) => item.id !== target.id),
+      updatedAt: Date.now()
+    };
+
+    if (sharedId) {
+      session = { ...next, sharedId };
+      repository.syncSharedBookmark(session);
+      render();
+      void deleteSharedExpense(sharedId, target.id).catch((err) => {
+        showToast(formatSharedError(err));
+      });
+    } else {
+      session = repository.upsertSession(next);
+      render();
+    }
   };
 
   const openSessionEditor = () => {
+    if (!session) return;
+    const current = session;
     openSessionEditorDialog({
-      existing: session,
+      existing: current,
       onSave: (title, members, roundingUnit) => {
-        saveAndRender({ ...session, title, members, roundingUnit });
+        persistMeta({ ...current, title, members, roundingUnit });
+      }
+    });
+  };
+
+  const openShareDialog = () => {
+    if (!session) return;
+    const current = session;
+    openShareSessionDialog({
+      session: current,
+      onPublished: (newShareId) => {
+        const updated = repository.upsertSession({ ...current, sharedId: newShareId });
+        session = updated;
+        onNavigateShared(newShareId);
+      }
+    });
+  };
+
+  const openAddExpenseDialog = () => {
+    if (!session) return;
+    openExpenseEditorDialog({
+      members: session.members,
+      defaultPayerId: lastUsedPayerId,
+      onSave: (title, amountYen, payerId, participantIds, memo) => {
+        const newExpense: Expense = {
+          id: generateId(),
+          title,
+          amountYen,
+          payerId,
+          participantIds,
+          memo,
+          createdAt: Date.now()
+        };
+        lastUsedPayerId = payerId;
+        persistUpsertExpense(newExpense, false);
       }
     });
   };
 
   const render = () => {
-    const summary = calculateSettlement(session);
-    const settledSet = new Set(session.settledTransferKeys);
+    if (disposed) return;
+
+    if (loadState === 'loading') {
+      renderPlaceholder(
+        '共有セッションを読み込み中...',
+        '最新の立て替え記録を取得しています',
+        'cloud'
+      );
+      return;
+    }
+
+    if (loadState === 'not-found') {
+      renderPlaceholder(
+        '共有セッションが見つかりませんでした',
+        '招待 URL が正しいか確認してください',
+        'cloudOff'
+      );
+      return;
+    }
+
+    if (loadState === 'error' || !session) {
+      renderPlaceholder(
+        '共有セッションを開けませんでした',
+        loadErrorMessage || '通信環境を確認して再度お試しください',
+        'cloudOff'
+      );
+      return;
+    }
+
+    const current = session;
+    const summary = calculateSettlement(current);
+    const settledSet = new Set(current.settledTransferKeys);
     const settledCount = summary.transfers.filter((t) => settledSet.has(t.key)).length;
     const unsettledCount = summary.transfers.length - settledCount;
 
@@ -95,28 +291,43 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
         onClick: () => {
           openPopupMenu(menuBtn, [
             {
+              label: isSharedMode ? '招待 URL を表示' : '共同編集・招待 URL を作成',
+              onSelect: openShareDialog
+            },
+            {
               label: 'セッション名・メンバー編集',
               onSelect: openSessionEditor
             },
             {
-              label: session.isArchived ? '進行中に戻す' : '完了（アーカイブ）にする',
+              label: current.isArchived ? '進行中に戻す' : '完了（アーカイブ）にする',
               onSelect: () => {
-                const next = !session.isArchived;
-                saveAndRender({ ...session, isArchived: next });
+                const next = !current.isArchived;
+                persistMeta({ ...current, isArchived: next });
                 showToast(next ? '完了（アーカイブ）にしました' : '進行中に戻しました');
               }
             },
             {
-              label: 'このセッションを削除',
+              label: isSharedMode ? '一覧から外す' : 'このセッションを削除',
               danger: true,
               onSelect: () => {
                 openConfirmDialog({
-                  title: 'セッションを削除しますか？',
-                  message: `「${session.title}」と中の記録（${session.expenses.length}件）をすべて削除します。`,
-                  confirmLabel: '削除',
+                  title: isSharedMode
+                    ? '一覧から外しますか？'
+                    : 'セッションを削除しますか？',
+                  message: isSharedMode
+                    ? `「${current.title}」をこの一覧から外します。共有先のデータ自体は削除されないため、招待 URL から再度開くことができます。`
+                    : `「${current.title}」と中の記録（${current.expenses.length}件）をすべて削除します。`,
+                  confirmLabel: isSharedMode ? '一覧から外す' : '削除',
                   danger: true,
                   onConfirm: () => {
-                    repository.deleteSession(session.id);
+                    if (sharedId) {
+                      const bookmark = repository.getSessionBySharedId(sharedId);
+                      if (bookmark) {
+                        repository.deleteSession(bookmark.id);
+                      }
+                    } else {
+                      repository.deleteSession(current.id);
+                    }
                     onBack();
                   }
                 });
@@ -140,19 +351,53 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           [createIcon('arrowLeft', 17)]
         ),
         el('div', { className: 'detail-title-wrap' }, [
-          el('h1', { className: 'detail-title', text: session.title }),
-          session.isArchived
+          el('h1', { className: 'detail-title', text: current.title }),
+          isSharedMode
+            ? el('span', { className: 'shared-badge', attrs: { title: 'リアルタイム共同編集中' } }, [
+                createIcon('link', 11),
+                '共同編集'
+              ])
+            : null,
+          current.isArchived
             ? el('span', { className: 'status-badge done', text: '完了' })
             : null
         ]),
         el(
           'button',
           {
-            className: 'btn btn-outlined btn-sm',
-            attrs: { type: 'button' },
+            className: isSharedMode
+              ? 'btn btn-tonal btn-sm detail-toolbar-action'
+              : 'btn btn-outlined btn-sm detail-toolbar-action',
+            attrs: {
+              type: 'button',
+              'aria-label': isSharedMode ? '招待 URL を表示' : '共同編集リンクを作成',
+              title: isSharedMode ? '招待 URL を表示' : '共同編集リンクを作成'
+            },
+            onClick: openShareDialog
+          },
+          [
+            createIcon('link', 14),
+            el('span', {
+              className: 'detail-toolbar-action-label',
+              text: isSharedMode ? '招待URL' : '共有'
+            })
+          ]
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-outlined btn-sm detail-toolbar-action',
+            attrs: {
+              type: 'button',
+              'aria-label': 'メンバー編集',
+              title: 'メンバー編集'
+            },
             onClick: openSessionEditor
           },
-          [createIcon('users', 14), 'メンバー']
+          [
+            createIcon('users', 14),
+            el('span', { className: 'detail-toolbar-action-label', text: 'メンバー' })
+          ]
         ),
         el(
           'button',
@@ -173,7 +418,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
 
     const progressLabel =
       summary.transfers.length === 0
-        ? `記録 ${session.expenses.length}件`
+        ? `記録 ${current.expenses.length}件`
         : unsettledCount === 0
           ? 'すべて精算済'
           : `精算 ${settledCount}/${summary.transfers.length}`;
@@ -181,7 +426,10 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
     const heroSection = el('section', { className: 'detail-hero-wrap' }, [
       el('div', { className: 'detail-hero-card' }, [
         el('div', { className: 'detail-hero-amount-block' }, [
-          el('div', { className: 'detail-hero-label', text: 'TOTAL EXPENSES' }),
+          el('div', {
+            className: 'detail-hero-label',
+            text: isSharedMode ? 'SHARED SESSION · LIVE' : 'TOTAL EXPENSES'
+          }),
           el('div', {
             className: 'detail-hero-amount',
             text: formatYen(summary.totalExpenseYen)
@@ -194,21 +442,21 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
             attrs: { type: 'button' },
             onClick: () => {
               openRoundingPickerDialog({
-                current: session.roundingUnit,
+                current: current.roundingUnit,
                 onSelect: (unit) => {
-                  saveAndRender({ ...session, roundingUnit: unit });
+                  persistMeta({ ...current, roundingUnit: unit });
                 }
               });
             }
           },
-          [createIcon('sliders', 13), `端数 ${roundingUnitLabel(session.roundingUnit)}`]
+          [createIcon('sliders', 13), `端数 ${roundingUnitLabel(current.roundingUnit)}`]
         ),
         el('div', { className: 'detail-hero-meta' }, [
           el('div', { className: 'detail-hero-members' }, [
             createIcon('users', 14),
             el('span', {
               className: 'detail-hero-members-text',
-              text: `${session.members.length}人 · ${session.members.map((m) => m.name).join('、')}`
+              text: `${current.members.length}人 · ${current.members.map((m) => m.name).join('、')}`
             })
           ]),
           el('span', { className: 'detail-hero-progress', text: progressLabel })
@@ -234,7 +482,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           },
           [
             '記録',
-            el('span', { className: 'segment-count', text: String(session.expenses.length) })
+            el('span', { className: 'segment-count', text: String(current.expenses.length) })
           ]
         ),
         el(
@@ -270,7 +518,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           ? 'detail-pane detail-pane-expenses is-active'
           : 'detail-pane detail-pane-expenses'
     });
-    renderExpensesTab(expensesPane);
+    renderExpensesTab(expensesPane, current);
 
     const settlementPane = el('section', {
       className:
@@ -278,7 +526,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           ? 'detail-pane detail-pane-settlement is-active'
           : 'detail-pane detail-pane-settlement'
     });
-    renderSettlementTab(settlementPane, summary, settledSet, unsettledCount);
+    renderSettlementTab(settlementPane, current, summary, settledSet, unsettledCount);
 
     const body = el('main', { className: 'detail-body' }, [expensesPane, settlementPane]);
     const content = el('div', { className: 'detail-content' }, [
@@ -291,32 +539,9 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
     root.replaceChildren(shell);
   };
 
-  const openAddExpenseDialog = () => {
-    openExpenseEditorDialog({
-      members: session.members,
-      defaultPayerId: lastUsedPayerId,
-      onSave: (title, amountYen, payerId, participantIds, memo) => {
-        const newExpense: Expense = {
-          id: generateId(),
-          title,
-          amountYen,
-          payerId,
-          participantIds,
-          memo,
-          createdAt: Date.now()
-        };
-        lastUsedPayerId = payerId;
-        saveAndRender({
-          ...session,
-          expenses: [...session.expenses, newExpense]
-        });
-      }
-    });
-  };
-
-  const renderExpensesTab = (container: HTMLElement) => {
-    const memberMap = new Map(session.members.map((m) => [m.id, m]));
-    const sortedExpenses = [...session.expenses].sort(
+  const renderExpensesTab = (container: HTMLElement, current: SplitSession) => {
+    const memberMap = new Map(current.members.map((m) => [m.id, m]));
+    const sortedExpenses = [...current.expenses].sort(
       (a, b) => b.createdAt - a.createdAt
     );
 
@@ -326,7 +551,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           el('h2', { className: 'pane-title', text: '立て替え記録' }),
           el('span', {
             className: 'pane-count tabular-nums',
-            text: `${session.expenses.length}件`
+            text: `${current.expenses.length}件`
           })
         ]),
         el(
@@ -360,8 +585,8 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           memberMap.has(id)
         );
         const targetLabel =
-          validIds.length === session.members.length
-            ? `全員 (${session.members.length}人)`
+          validIds.length === current.members.length
+            ? `全員 (${current.members.length}人)`
             : validIds.map((id) => memberMap.get(id)?.name ?? '').join('、');
         const perPerson =
           validIds.length > 0 ? Math.trunc(expense.amountYen / validIds.length) : 0;
@@ -372,22 +597,17 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
             className: 'card expense-card',
             onClick: () => {
               openExpenseEditorDialog({
-                members: session.members,
+                members: current.members,
                 existing: expense,
                 onSave: (title, amountYen, payerId, participantIds, memo) => {
-                  const updatedList = session.expenses.map((item) =>
-                    item.id === expense.id
-                      ? { ...item, title, amountYen, payerId, participantIds, memo }
-                      : item
-                  );
                   lastUsedPayerId = payerId;
-                  saveAndRender({ ...session, expenses: updatedList });
+                  persistUpsertExpense(
+                    { ...expense, title, amountYen, payerId, participantIds, memo },
+                    true
+                  );
                 },
                 onDelete: (target) => {
-                  const updatedList = session.expenses.filter(
-                    (item) => item.id !== target.id
-                  );
-                  saveAndRender({ ...session, expenses: updatedList });
+                  persistDeleteExpense(target);
                 }
               });
             }
@@ -437,6 +657,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
 
   const renderSettlementTab = (
     container: HTMLElement,
+    current: SplitSession,
     summary: ReturnType<typeof calculateSettlement>,
     settledSet: Set<string>,
     unsettledCount: number
@@ -469,14 +690,14 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           })
         ])
       ]);
-      if (!session.isArchived) {
+      if (!current.isArchived) {
         banner.appendChild(
           el('button', {
             className: 'btn btn-primary btn-md',
             text: 'このセッションを完了（アーカイブ）にする',
             attrs: { type: 'button' },
             onClick: () => {
-              saveAndRender({ ...session, isArchived: true });
+              persistMeta({ ...current, isArchived: true });
               showToast('セッションを完了（アーカイブ）にしました');
             }
           })
@@ -516,13 +737,13 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
             : '未精算';
 
         const toggleSettled = () => {
-          const next = new Set(session.settledTransferKeys);
+          const next = new Set(current.settledTransferKeys);
           if (next.has(transfer.key)) {
             next.delete(transfer.key);
           } else {
             next.add(transfer.key);
           }
-          saveAndRender({ ...session, settledTransferKeys: Array.from(next) });
+          persistMeta({ ...current, settledTransferKeys: Array.from(next) });
         };
 
         const checkBox = el(
@@ -573,7 +794,7 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           className: 'btn btn-outlined btn-lg',
           attrs: { type: 'button' },
           onClick: async () => {
-            const text = buildShareText(session, calculateSettlement(session));
+            const text = buildShareText(current, calculateSettlement(current));
             const ok = await copyTextToClipboard(text);
             showToast(ok ? '精算結果をコピーしました' : 'コピーに失敗しました');
           }
@@ -586,11 +807,11 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
           className: 'btn btn-primary btn-lg',
           attrs: { type: 'button' },
           onClick: async () => {
-            const text = buildShareText(session, calculateSettlement(session));
+            const text = buildShareText(current, calculateSettlement(current));
             if (typeof navigator.share === 'function') {
               try {
                 await navigator.share({
-                  title: `【ワリポケ】${session.title} の精算`,
+                  title: `【ワリポケ】${current.title} の精算`,
                   text
                 });
                 return;
@@ -650,8 +871,58 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
 
   render();
 
+  let pendingRemoteRender = false;
+  const handleModalClosed = () => {
+    if (disposed || !pendingRemoteRender) return;
+    if (!document.querySelector('.modal-backdrop')) {
+      pendingRemoteRender = false;
+      render();
+    }
+  };
+
+  if (sharedId) {
+    window.addEventListener('waripoke:modal-closed', handleModalClosed);
+    unsubscribeShared = subscribeSharedSession(sharedId, {
+      onSession: (remoteSession) => {
+        if (disposed) return;
+        session = remoteSession;
+        loadState = 'ready';
+        loadErrorMessage = '';
+        repository.syncSharedBookmark(remoteSession);
+        if (document.querySelector('.modal-backdrop')) {
+          pendingRemoteRender = true;
+        } else {
+          pendingRemoteRender = false;
+          render();
+        }
+      },
+      onNotFound: () => {
+        if (disposed) return;
+        loadState = 'not-found';
+        render();
+      },
+      onError: (msg) => {
+        if (disposed) return;
+        if (!session) {
+          loadState = 'error';
+          loadErrorMessage = msg;
+          render();
+        } else {
+          showToast(msg);
+        }
+      }
+    });
+  }
+
   return {
     refresh: () => {
+      if (disposed) return;
+      if (sharedId) {
+        pendingRemoteRender = false;
+        render();
+        return;
+      }
+      if (!sessionId) return;
       const latest = repository.getSession(sessionId);
       if (!latest) {
         showToast('このセッションは削除されました');
@@ -660,6 +931,12 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
       }
       session = latest;
       render();
+    },
+    dispose: () => {
+      disposed = true;
+      window.removeEventListener('waripoke:modal-closed', handleModalClosed);
+      unsubscribeShared?.();
+      unsubscribeShared = null;
     }
   };
 }
