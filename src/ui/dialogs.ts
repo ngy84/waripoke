@@ -1,0 +1,930 @@
+import type { CloudSyncManager, CloudSyncState } from '../data/cloudSyncManager';
+import {
+  generateId,
+  type Expense,
+  type Member,
+  ROUNDING_OPTIONS,
+  type RoundingUnit,
+  type SplitSession
+} from '../model/types';
+import { el, showToast } from './dom';
+import { createIcon } from './icons';
+
+const QUICK_TITLES = ['食事', '飲み会', '交通', '宿', '買い物', 'チケット'];
+
+interface ModalHandle {
+  close: () => void;
+  body: HTMLDivElement;
+  footer: HTMLDivElement;
+}
+
+function createModal(title: string, onClose?: () => void): ModalHandle {
+  const backdrop = el('div', {
+    className: 'modal-backdrop',
+    attrs: { role: 'dialog', 'aria-modal': 'true' }
+  });
+  const sheet = el('div', { className: 'modal-sheet' });
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    backdrop.remove();
+    window.removeEventListener('keydown', onKeyDown);
+    onClose?.();
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') close();
+  };
+
+  const header = el('div', { className: 'modal-header' }, [
+    el('h2', { className: 'modal-title', text: title }),
+    el(
+      'button',
+      {
+        className: 'btn btn-text btn-icon',
+        attrs: { type: 'button', 'aria-label': '閉じる' },
+        onClick: close
+      },
+      [createIcon('close', 18)]
+    )
+  ]);
+  const body = el('div', { className: 'modal-body' });
+  const footer = el('div', { className: 'modal-footer' });
+
+  sheet.append(header, body, footer);
+  backdrop.appendChild(sheet);
+
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+  window.addEventListener('keydown', onKeyDown);
+  document.body.appendChild(backdrop);
+
+  return { close, body, footer };
+}
+
+export function openConfirmDialog(options: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  onConfirm: () => void;
+}): void {
+  const modal = createModal(options.title);
+  modal.body.appendChild(
+    el('p', {
+      text: options.message,
+      attrs: { style: 'margin:0; font-size:14px; color:var(--wp-text-secondary);' }
+    })
+  );
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    }),
+    el('button', {
+      className: options.danger ? 'btn btn-danger btn-md' : 'btn btn-primary btn-md',
+      text: options.confirmLabel,
+      attrs: { type: 'button' },
+      onClick: () => {
+        modal.close();
+        options.onConfirm();
+      }
+    })
+  );
+}
+
+function openRenameMemberDialog(options: {
+  currentName: string;
+  existingNames: Set<string>;
+  onRenamed: (newName: string) => void;
+}): void {
+  const modal = createModal('メンバー名を変更');
+  const input = el('input', {
+    className: 'input',
+    attrs: { type: 'text', value: options.currentName, maxlength: '30' }
+  });
+  const errorEl = el('div', { className: 'field-error' });
+
+  modal.body.appendChild(
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '新しい名前' }),
+      input,
+      errorEl
+    ])
+  );
+
+  const submit = () => {
+    const trimmed = input.value.trim();
+    if (!trimmed) {
+      errorEl.textContent = '名前を入力してください';
+      input.focus();
+      return;
+    }
+    if (trimmed !== options.currentName && options.existingNames.has(trimmed)) {
+      errorEl.textContent = `「${trimmed}」は既に追加されています`;
+      input.focus();
+      return;
+    }
+    modal.close();
+    options.onRenamed(trimmed);
+  };
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submit();
+    }
+  });
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    }),
+    el('button', {
+      className: 'btn btn-primary btn-md',
+      text: '変更',
+      attrs: { type: 'button' },
+      onClick: submit
+    })
+  );
+
+  window.setTimeout(() => {
+    input.focus();
+    input.select();
+  }, 0);
+}
+
+export function openRoundingPickerDialog(options: {
+  current: RoundingUnit;
+  onSelect: (unit: RoundingUnit) => void;
+}): void {
+  const modal = createModal('端数の丸め単位');
+  const list = el('div', { className: 'radio-list' });
+
+  for (const opt of ROUNDING_OPTIONS) {
+    const active = opt.step === options.current;
+    list.appendChild(
+      el(
+        'button',
+        {
+          className: active ? 'radio-option active' : 'radio-option',
+          attrs: { type: 'button' },
+          onClick: () => {
+            modal.close();
+            options.onSelect(opt.step);
+          }
+        },
+        [
+          el('span', { text: `${opt.label}単位` }),
+          active ? createIcon('check', 16) : null
+        ]
+      )
+    );
+  }
+
+  modal.body.appendChild(list);
+  modal.footer.appendChild(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    })
+  );
+}
+
+export function openSessionEditorDialog(options: {
+  existing?: SplitSession;
+  onSave: (title: string, members: Member[], roundingUnit: RoundingUnit) => void;
+}): void {
+  const { existing, onSave } = options;
+  const modal = createModal(
+    existing ? 'セッション設定・メンバー編集' : '新しい立て替えセッション'
+  );
+
+  const members: Member[] = existing ? existing.members.map((m) => ({ ...m })) : [];
+  const usedMemberIds = new Set<string>(
+    existing
+      ? existing.expenses.flatMap((e) => [e.payerId, ...e.participantIds])
+      : []
+  );
+  let roundingUnit: RoundingUnit = existing ? existing.roundingUnit : 1;
+
+  // セッション名
+  const titleInput = el('input', {
+    className: 'input',
+    attrs: {
+      type: 'text',
+      placeholder: '例: 京都旅行、金曜の飲み会',
+      value: existing?.title ?? '',
+      maxlength: '50'
+    }
+  });
+  const titleError = el('div', { className: 'field-error' });
+
+  // メンバー追加
+  const newMemberInput = el('input', {
+    className: 'input',
+    attrs: {
+      type: 'text',
+      placeholder: '名前（スペース・カンマ区切りで複数可）',
+      maxlength: '80'
+    }
+  });
+  const membersChipGroup = el('div', { className: 'chip-group' });
+  const membersError = el('div', { className: 'field-error' });
+
+  const renderMemberChips = () => {
+    membersChipGroup.replaceChildren();
+    members.forEach((member, index) => {
+      const chip = el('div', { className: 'chip chip-member' });
+      const nameBtn = el('button', {
+        text: member.name,
+        attrs: {
+          type: 'button',
+          title: 'タップして名前を変更',
+          style: 'font-weight:600; padding:0 2px;'
+        },
+        onClick: () => {
+          openRenameMemberDialog({
+            currentName: member.name,
+            existingNames: new Set(members.map((m) => m.name)),
+            onRenamed: (newName) => {
+              members[index] = { ...member, name: newName };
+              renderMemberChips();
+            }
+          });
+        }
+      });
+      const closeBtn = el(
+        'button',
+        {
+          className: 'chip-close',
+          attrs: { type: 'button', 'aria-label': `${member.name}を削除` },
+          onClick: () => {
+            if (usedMemberIds.has(member.id)) {
+              showToast(`「${member.name}」は立て替え記録で使用中のため削除できません`);
+              return;
+            }
+            members.splice(index, 1);
+            renderMemberChips();
+          }
+        },
+        [createIcon('close', 13)]
+      );
+      chip.append(nameBtn, closeBtn);
+      membersChipGroup.appendChild(chip);
+    });
+  };
+
+  const addPendingMembersFromInput = () => {
+    const raw = newMemberInput.value.trim();
+    if (!raw) return;
+    const names = raw
+      .split(/[、,，\s　]+/)
+      .map((n) => n.trim())
+      .filter((n) => n.length > 0);
+    for (const name of names) {
+      if (members.some((m) => m.name === name)) {
+        showToast(`「${name}」は既に追加されています`);
+      } else {
+        members.push({ id: generateId(), name });
+      }
+    }
+    newMemberInput.value = '';
+    membersError.textContent = '';
+    renderMemberChips();
+  };
+
+  newMemberInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addPendingMembersFromInput();
+    }
+  });
+
+  const addMemberBtn = el('button', {
+    className: 'btn btn-tonal btn-md',
+    text: '追加',
+    attrs: { type: 'button' },
+    onClick: addPendingMembersFromInput
+  });
+
+  // 端数丸めチップ
+  const roundingChipGroup = el('div', { className: 'chip-group' });
+  const renderRoundingChips = () => {
+    roundingChipGroup.replaceChildren();
+    for (const opt of ROUNDING_OPTIONS) {
+      roundingChipGroup.appendChild(
+        el('button', {
+          className: opt.step === roundingUnit ? 'chip active' : 'chip',
+          text: `${opt.label}単位`,
+          attrs: { type: 'button' },
+          onClick: () => {
+            roundingUnit = opt.step;
+            renderRoundingChips();
+          }
+        })
+      );
+    }
+  };
+
+  renderMemberChips();
+  renderRoundingChips();
+
+  modal.body.append(
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: 'セッション名' }),
+      titleInput,
+      titleError
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: 'メンバー（2人以上）' }),
+      el('div', { className: 'input-row' }, [newMemberInput, addMemberBtn]),
+      el('div', {
+        className: 'field-hint',
+        text: '追加済みチップをタップすると名前変更できます'
+      }),
+      membersChipGroup,
+      membersError
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '端数の丸め単位' }),
+      roundingChipGroup
+    ])
+  );
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    }),
+    el('button', {
+      className: 'btn btn-primary btn-md',
+      text: existing ? '保存' : '作成',
+      attrs: { type: 'button' },
+      onClick: () => {
+        addPendingMembersFromInput();
+
+        const title = titleInput.value.trim();
+        if (!title) {
+          titleError.textContent = 'セッション名を入力してください';
+          titleInput.focus();
+          return;
+        }
+        titleError.textContent = '';
+
+        if (members.length < 2) {
+          membersError.textContent = 'メンバーを2人以上追加してください';
+          showToast('メンバーを2人以上追加してください');
+          newMemberInput.focus();
+          return;
+        }
+
+        modal.close();
+        onSave(title, members, roundingUnit);
+      }
+    })
+  );
+
+  window.setTimeout(() => {
+    if (!existing) titleInput.focus();
+  }, 0);
+}
+
+export function openExpenseEditorDialog(options: {
+  members: Member[];
+  existing?: Expense;
+  defaultPayerId?: string;
+  onSave: (
+    title: string,
+    amountYen: number,
+    payerId: string,
+    participantIds: string[],
+    memo: string
+  ) => void;
+  onDelete?: (expense: Expense) => void;
+}): void {
+  const { members, existing, defaultPayerId, onSave, onDelete } = options;
+  if (members.length === 0) return;
+
+  const modal = createModal(existing ? '記録を編集' : '立て替えを記録');
+
+  const amountInput = el('input', {
+    className: 'input input-amount',
+    attrs: {
+      type: 'number',
+      inputmode: 'numeric',
+      min: '1',
+      step: '1',
+      placeholder: '3000',
+      value: existing ? String(existing.amountYen) : ''
+    }
+  });
+  const amountError = el('div', { className: 'field-error' });
+
+  const titleInput = el('input', {
+    className: 'input',
+    attrs: {
+      type: 'text',
+      placeholder: '例: 夕食、タクシー代（未入力で「立て替え」）',
+      value: existing?.title ?? '',
+      maxlength: '50'
+    }
+  });
+
+  const quickChipGroup = el('div', { className: 'chip-group' });
+  for (const label of QUICK_TITLES) {
+    quickChipGroup.appendChild(
+      el('button', {
+        className: 'chip',
+        text: label,
+        attrs: { type: 'button' },
+        onClick: () => {
+          titleInput.value = label;
+        }
+      })
+    );
+  }
+
+  let selectedPayerId =
+    existing?.payerId ??
+    (defaultPayerId && members.some((m) => m.id === defaultPayerId)
+      ? defaultPayerId
+      : members[0].id);
+
+  const selectedParticipantIds = new Set<string>(
+    existing ? existing.participantIds : members.map((m) => m.id)
+  );
+
+  const payerChipGroup = el('div', { className: 'chip-group' });
+  const renderPayerChips = () => {
+    payerChipGroup.replaceChildren();
+    for (const member of members) {
+      payerChipGroup.appendChild(
+        el('button', {
+          className: member.id === selectedPayerId ? 'chip active' : 'chip',
+          text: member.name,
+          attrs: { type: 'button' },
+          onClick: () => {
+            selectedPayerId = member.id;
+            renderPayerChips();
+          }
+        })
+      );
+    }
+  };
+
+  const selectAllBtn = el('button', {
+    className: 'btn btn-tonal btn-sm',
+    attrs: { type: 'button' }
+  });
+  const participantChipGroup = el('div', { className: 'chip-group' });
+  const participantError = el('div', { className: 'field-error' });
+
+  const renderParticipantChips = () => {
+    const allChecked = members.every((m) => selectedParticipantIds.has(m.id));
+    selectAllBtn.textContent = allChecked ? '全員解除' : '全員選択';
+
+    participantChipGroup.replaceChildren();
+    for (const member of members) {
+      const checked = selectedParticipantIds.has(member.id);
+      participantChipGroup.appendChild(
+        el('button', {
+          className: checked ? 'chip active' : 'chip',
+          text: member.name,
+          attrs: { type: 'button' },
+          onClick: () => {
+            if (selectedParticipantIds.has(member.id)) {
+              selectedParticipantIds.delete(member.id);
+            } else {
+              selectedParticipantIds.add(member.id);
+            }
+            participantError.textContent = '';
+            renderParticipantChips();
+          }
+        })
+      );
+    }
+  };
+
+  selectAllBtn.addEventListener('click', () => {
+    const allChecked = members.every((m) => selectedParticipantIds.has(m.id));
+    selectedParticipantIds.clear();
+    if (!allChecked) {
+      for (const m of members) selectedParticipantIds.add(m.id);
+    }
+    participantError.textContent = '';
+    renderParticipantChips();
+  });
+
+  const memoInput = el('input', {
+    className: 'input',
+    attrs: {
+      type: 'text',
+      placeholder: '任意メモ（例: 割り勘対象外あり）',
+      value: existing?.memo ?? '',
+      maxlength: '100'
+    }
+  });
+
+  renderPayerChips();
+  renderParticipantChips();
+
+  modal.body.append(
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '金額（円）' }),
+      el('div', { className: 'amount-input-wrap' }, [
+        el('span', { className: 'amount-prefix', text: '¥' }),
+        amountInput
+      ]),
+      amountError
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '内容' }),
+      titleInput,
+      quickChipGroup
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '立て替えた人' }),
+      payerChipGroup
+    ]),
+    el('div', { className: 'field' }, [
+      el('div', { className: 'field-label-row' }, [
+        el('label', { className: 'field-label', text: '対象メンバー' }),
+        selectAllBtn
+      ]),
+      participantChipGroup,
+      participantError
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: 'メモ（任意）' }),
+      memoInput
+    ])
+  );
+
+  if (existing && onDelete) {
+    modal.footer.appendChild(
+      el('button', {
+        className: 'btn btn-danger-text btn-md modal-footer-spacer',
+        text: '削除',
+        attrs: { type: 'button' },
+        onClick: () => {
+          openConfirmDialog({
+            title: '記録を削除しますか？',
+            message: `「${existing.title}」を削除します。`,
+            confirmLabel: '削除',
+            danger: true,
+            onConfirm: () => {
+              modal.close();
+              onDelete(existing);
+            }
+          });
+        }
+      })
+    );
+  }
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    }),
+    el('button', {
+      className: 'btn btn-primary btn-md',
+      text: existing ? '更新' : '記録する',
+      attrs: { type: 'button' },
+      onClick: () => {
+        const parsed = Number.parseInt(amountInput.value.trim(), 10);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          amountError.textContent = '1円以上の金額を入力してください';
+          amountInput.focus();
+          return;
+        }
+        amountError.textContent = '';
+
+        const participants = members
+          .map((m) => m.id)
+          .filter((id) => selectedParticipantIds.has(id));
+        if (participants.length === 0) {
+          participantError.textContent = '対象メンバーを1人以上選んでください';
+          showToast('対象メンバーを1人以上選んでください');
+          return;
+        }
+
+        const title = titleInput.value.trim() || '立て替え';
+        const memo = memoInput.value.trim();
+
+        modal.close();
+        onSave(title, parsed, selectedPayerId, participants, memo);
+      }
+    })
+  );
+
+  window.setTimeout(() => {
+    if (!existing) amountInput.focus();
+  }, 0);
+}
+
+function formatSyncTime(timestamp: number | null): string {
+  if (!timestamp) return '未同期';
+  const d = new Date(timestamp);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function createAvatarNode(
+  displayName: string,
+  photoURL: string | null,
+  sizeClass: string
+): HTMLElement {
+  const initial = (displayName.trim()[0] || 'G').toUpperCase();
+  const wrap = el('span', { className: `account-avatar ${sizeClass}` });
+
+  if (photoURL) {
+    const img = el('img', {
+      className: 'account-avatar-img',
+      attrs: {
+        src: photoURL,
+        alt: displayName,
+        referrerpolicy: 'no-referrer'
+      }
+    });
+    img.addEventListener('error', () => {
+      wrap.replaceChildren(document.createTextNode(initial));
+    });
+    wrap.appendChild(img);
+  } else {
+    wrap.textContent = initial;
+  }
+
+  return wrap;
+}
+
+function openSignOutConfirmDialog(cloudSync: CloudSyncManager, onDone: () => void): void {
+  const modal = createModal('ログアウトしますか？');
+  const clearCheckbox = el('input', {
+    attrs: { type: 'checkbox', id: 'wp-clear-local-on-signout' }
+  });
+
+  modal.body.append(
+    el('p', {
+      className: 'account-desc',
+      text: 'クラウドとの同期を停止します。クラウド上のデータはアカウントに残るため、再ログインすればいつでも復元できます。'
+    }),
+    el('label', { className: 'account-checkbox-row' }, [
+      clearCheckbox,
+      el('span', {
+        text: 'この端末（ブラウザ）のローカルデータも消去する（共有PC向け）'
+      })
+    ])
+  );
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    }),
+    el('button', {
+      className: 'btn btn-danger btn-md',
+      text: 'ログアウト',
+      attrs: { type: 'button' },
+      onClick: async () => {
+        const clearLocalData = clearCheckbox.checked;
+        modal.close();
+        await cloudSync.signOut({ clearLocalData });
+        showToast(
+          clearLocalData
+            ? 'ログアウトし、端末のデータを消去しました'
+            : 'ログアウトしました'
+        );
+        onDone();
+      }
+    })
+  );
+}
+
+export function openAccountDialog(cloudSync: CloudSyncManager): void {
+  let unsubscribe: (() => void) | null = null;
+  let signingIn = false;
+
+  const modal = createModal('Google アカウント連携', () => {
+    unsubscribe?.();
+    unsubscribe = null;
+  });
+
+  const renderContent = (state: CloudSyncState) => {
+    modal.body.replaceChildren();
+    modal.footer.replaceChildren();
+
+    if (!state.configured) {
+      modal.body.append(
+        el('div', { className: 'account-notice-card' }, [
+          el('div', { className: 'account-notice-head' }, [
+            createIcon('cloudOff', 18),
+            el('strong', { text: 'Firebase 設定が未完了です' })
+          ]),
+          el('p', {
+            className: 'account-desc',
+            text: '現在はオフライン（このブラウザのローカル保存のみ）で動作しています。Google アカウントにデータを紐づけるには、Firebase プロジェクトを作成して環境変数を設定してください。'
+          }),
+          el('ol', { className: 'account-steps' }, [
+            el('li', {
+              text: 'Firebase コンソールでプロジェクトを作成し、Google ログインと Firestore を有効化'
+            }),
+            el('li', {
+              text: 'プロジェクト直下の .env.example を .env.local にコピーして各キーを設定'
+            }),
+            el('li', {
+              text: '開発サーバー（またはビルド）を再起動するとログインボタンが有効になります'
+            })
+          ]),
+          el('p', {
+            className: 'field-hint',
+            text: '詳しい手順はリポジトリ内の FIREBASE_SETUP.md を参照してください。'
+          })
+        ])
+      );
+
+      modal.footer.append(
+        el('button', {
+          className: 'btn btn-primary btn-md',
+          text: '閉じる',
+          attrs: { type: 'button' },
+          onClick: () => modal.close()
+        })
+      );
+      return;
+    }
+
+    if (!state.user) {
+      modal.body.append(
+        el('div', { className: 'account-intro-card' }, [
+          el('div', { className: 'account-notice-head' }, [
+            createIcon('cloud', 18),
+            el('strong', { text: 'Google アカウントで自動同期' })
+          ]),
+          el('p', {
+            className: 'account-desc',
+            text: 'ログインすると、立て替えセッションがあなたの Google アカウント（Cloud Firestore）に紐づき、PC とスマホ間でリアルタイム同期されます。'
+          }),
+          el('ul', { className: 'account-benefits' }, [
+            el('li', { text: '現在この端末に保存されているセッションも自動で統合されます' }),
+            el('li', { text: 'オフラインで編集した内容も、接続復帰時に自動同期されます' }),
+            el('li', { text: 'ログインしなくても従来どおりオフライン完結で利用できます' })
+          ])
+        ])
+      );
+
+      if (state.errorMessage) {
+        modal.body.appendChild(
+          el('div', { className: 'account-error-box', text: state.errorMessage })
+        );
+      }
+
+      const signInBtn = el(
+        'button',
+        {
+          className: 'btn btn-primary btn-lg account-google-btn',
+          attrs: { type: 'button', ...(signingIn ? { disabled: 'true' } : {}) },
+          onClick: async () => {
+            if (signingIn) return;
+            signingIn = true;
+            renderContent(cloudSync.getState());
+            const result = await cloudSync.signInWithGoogle();
+            signingIn = false;
+            if (result.ok) {
+              showToast('Google アカウントでログインしました');
+              modal.close();
+              return;
+            }
+            if (!result.cancelled && result.message) {
+              showToast(result.message);
+            }
+            renderContent(cloudSync.getState());
+          }
+        },
+        [
+          createIcon('user', 17),
+          signingIn ? 'ログイン中...' : 'Google アカウントでログイン'
+        ]
+      );
+      modal.body.appendChild(signInBtn);
+
+      modal.footer.append(
+        el('button', {
+          className: 'btn btn-text btn-md',
+          text: '閉じる',
+          attrs: { type: 'button' },
+          onClick: () => modal.close()
+        })
+      );
+      return;
+    }
+
+    // ログイン済み表示
+    const user = state.user;
+    let statusLabel = 'クラウドと同期済み';
+    let statusClass = 'done';
+    if (state.status === 'syncing') {
+      statusLabel = '同期中...';
+      statusClass = 'neutral';
+    } else if (state.status === 'offline') {
+      statusLabel = 'オフライン（復帰時に自動同期）';
+      statusClass = 'pending';
+    } else if (state.status === 'error') {
+      statusLabel = '同期エラー';
+      statusClass = 'error';
+    }
+
+    modal.body.append(
+      el('div', { className: 'account-profile-card' }, [
+        createAvatarNode(user.displayName, user.photoURL, 'lg'),
+        el('div', { className: 'account-profile-info' }, [
+          el('div', { className: 'account-profile-name', text: user.displayName }),
+          user.email
+            ? el('div', { className: 'account-profile-email', text: user.email })
+            : null
+        ])
+      ]),
+      el('div', { className: 'account-status-card' }, [
+        el('div', { className: 'account-status-row' }, [
+          el('span', { className: 'field-label', text: '同期ステータス' }),
+          el('span', {
+            className: `status-badge ${statusClass}`,
+            text: statusLabel
+          })
+        ]),
+        el('div', { className: 'account-status-row' }, [
+          el('span', { className: 'field-label', text: '最終同期' }),
+          el('span', {
+            className: 'account-sync-time tabular-nums',
+            text: formatSyncTime(state.lastSyncedAt)
+          })
+        ])
+      ])
+    );
+
+    if (state.errorMessage) {
+      modal.body.appendChild(
+        el('div', { className: 'account-error-box', text: state.errorMessage })
+      );
+    }
+
+    modal.footer.append(
+      el(
+        'button',
+        {
+          className: 'btn btn-danger-text btn-md modal-footer-spacer',
+          attrs: { type: 'button' },
+          onClick: () => {
+            openSignOutConfirmDialog(cloudSync, () => modal.close());
+          }
+        },
+        [createIcon('logOut', 15), 'ログアウト']
+      ),
+      el(
+        'button',
+        {
+          className: 'btn btn-outlined btn-md',
+          attrs: {
+            type: 'button',
+            ...(state.status === 'syncing' ? { disabled: 'true' } : {})
+          },
+          onClick: async () => {
+            const ok = await cloudSync.syncNow();
+            showToast(ok ? '最新のデータに同期しました' : '同期できませんでした');
+          }
+        },
+        [createIcon('refresh', 15), '今すぐ同期']
+      ),
+      el('button', {
+        className: 'btn btn-primary btn-md',
+        text: '閉じる',
+        attrs: { type: 'button' },
+        onClick: () => modal.close()
+      })
+    );
+  };
+
+  renderContent(cloudSync.getState());
+  unsubscribe = cloudSync.subscribeState((next) => {
+    renderContent(next);
+  });
+}

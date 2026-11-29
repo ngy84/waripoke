@@ -1,0 +1,181 @@
+import {
+  getTransferKey,
+  type Member,
+  type MemberBalance,
+  type RoundingUnit,
+  roundingUnitLabel,
+  type SettlementSummary,
+  type SettlementTransfer,
+  type SplitSession
+} from '../model/types';
+
+interface MutableParty {
+  member: Member;
+  amount: number;
+}
+
+const yenFormatter = new Intl.NumberFormat('ja-JP');
+
+export function calculateSettlement(session: SplitSession): SettlementSummary {
+  const memberMap = new Map<string, Member>();
+  const paidMap = new Map<string, number>();
+  const owedMap = new Map<string, number>();
+
+  for (const member of session.members) {
+    memberMap.set(member.id, member);
+    paidMap.set(member.id, 0);
+    owedMap.set(member.id, 0);
+  }
+
+  let totalExpense = 0;
+
+  for (const expense of session.expenses) {
+    const amountYen = Math.trunc(expense.amountYen);
+    if (amountYen <= 0) continue;
+    if (!memberMap.has(expense.payerId)) continue;
+
+    const validParticipants = Array.from(new Set(expense.participantIds)).filter((id) =>
+      memberMap.has(id)
+    );
+    if (validParticipants.length === 0) continue;
+
+    totalExpense += amountYen;
+    paidMap.set(expense.payerId, (paidMap.get(expense.payerId) ?? 0) + amountYen);
+
+    const count = validParticipants.length;
+    const baseShare = Math.trunc(amountYen / count);
+    const remainder = amountYen % count;
+
+    // 端数が出た場合、決定論的かつ偏りにくく配分（対象メンバーのID順で先頭remainder人に+1円）
+    const orderedForRemainder = [...validParticipants].sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0
+    );
+    for (let index = 0; index < orderedForRemainder.length; index++) {
+      const memberId = orderedForRemainder[index];
+      const share = baseShare + (index < remainder ? 1 : 0);
+      owedMap.set(memberId, (owedMap.get(memberId) ?? 0) + share);
+    }
+  }
+
+  const balances: MemberBalance[] = session.members.map((member) => {
+    const paidYen = paidMap.get(member.id) ?? 0;
+    const owedYen = owedMap.get(member.id) ?? 0;
+    return {
+      member,
+      paidYen,
+      owedYen,
+      netYen: paidYen - owedYen
+    };
+  });
+
+  const debtors: MutableParty[] = balances
+    .filter((b) => b.netYen < 0)
+    .map((b) => ({ member: b.member, amount: -b.netYen }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const creditors: MutableParty[] = balances
+    .filter((b) => b.netYen > 0)
+    .map((b) => ({ member: b.member, amount: b.netYen }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const transfers: SettlementTransfer[] = [];
+  let dIdx = 0;
+  let cIdx = 0;
+
+  while (dIdx < debtors.length && cIdx < creditors.length) {
+    const debtor = debtors[dIdx];
+    const creditor = creditors[cIdx];
+    const transferAmount = Math.min(debtor.amount, creditor.amount);
+
+    if (transferAmount > 0) {
+      const rounded = roundAmount(transferAmount, session.roundingUnit);
+      if (rounded > 0) {
+        transfers.push({
+          from: debtor.member,
+          to: creditor.member,
+          rawAmountYen: transferAmount,
+          displayAmountYen: rounded,
+          key: getTransferKey(debtor.member.id, creditor.member.id, rounded)
+        });
+      }
+      debtor.amount -= transferAmount;
+      creditor.amount -= transferAmount;
+    }
+
+    if (debtor.amount === 0) dIdx++;
+    if (creditor.amount === 0) cIdx++;
+  }
+
+  return {
+    balances,
+    transfers,
+    totalExpenseYen: totalExpense,
+    roundingUnit: session.roundingUnit
+  };
+}
+
+export function roundAmount(amountYen: number, unit: RoundingUnit): number {
+  const amount = Math.trunc(amountYen);
+  if (amount <= 0) return 0;
+  if (unit === 1) return amount;
+  const rounded = Math.floor((amount + unit / 2) / unit) * unit;
+  return rounded === 0 ? unit : rounded;
+}
+
+export function formatYen(amountYen: number): string {
+  return `¥${yenFormatter.format(Math.trunc(amountYen))}`;
+}
+
+export function buildShareText(
+  session: SplitSession,
+  summary: SettlementSummary
+): string {
+  const lines: string[] = [];
+  lines.push('【ワリポケ 精算まとめ】');
+  lines.push(`■ ${session.title}`);
+  lines.push(
+    `メンバー(${session.members.length}人): ${session.members.map((m) => m.name).join('・')}`
+  );
+  lines.push(
+    `立て替え合計: ${formatYen(summary.totalExpenseYen)}（${session.expenses.length}件）`
+  );
+  if (summary.roundingUnit !== 1) {
+    lines.push(`端数丸め: ${roundingUnitLabel(summary.roundingUnit)}単位`);
+  }
+  lines.push('');
+
+  const settledSet = new Set(session.settledTransferKeys);
+
+  if (summary.transfers.length === 0) {
+    lines.push('精算の必要はありません！');
+  } else {
+    lines.push('▼ 精算方法');
+    for (const t of summary.transfers) {
+      const doneMark = settledSet.has(t.key) ? '[済] ' : '';
+      const rawNote =
+        t.rawAmountYen !== t.displayAmountYen
+          ? `（調整前 ${formatYen(t.rawAmountYen)}）`
+          : '';
+      lines.push(
+        `${doneMark}${t.from.name} → ${t.to.name} : ${formatYen(t.displayAmountYen)}${rawNote}`
+      );
+    }
+  }
+
+  if (session.expenses.length > 0) {
+    const memberMap = new Map(session.members.map((m) => [m.id, m]));
+    lines.push('');
+    lines.push('▼ 内訳');
+    const sortedExpenses = [...session.expenses].sort(
+      (a, b) => a.createdAt - b.createdAt
+    );
+    for (const e of sortedExpenses) {
+      const payer = memberMap.get(e.payerId)?.name ?? '不明';
+      lines.push(
+        `・${e.title}: ${formatYen(e.amountYen)}（${payer}が立替 / 対象${e.participantIds.length}人）`
+      );
+    }
+  }
+
+  return lines.join('\n').trimEnd();
+}
