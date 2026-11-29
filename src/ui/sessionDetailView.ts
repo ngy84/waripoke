@@ -13,6 +13,7 @@ import {
 import {
   openConfirmDialog,
   openExpenseEditorDialog,
+  openHelpDialog,
   openRoundingPickerDialog,
   openSessionEditorDialog
 } from './dialogs';
@@ -152,6 +153,19 @@ export function renderSessionDetailView(options: SessionDetailViewOptions): {
             onClick: openSessionEditor
           },
           [createIcon('users', 14), 'メンバー']
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-text btn-icon',
+            attrs: {
+              type: 'button',
+              'aria-label': '使い方を見る',
+              title: '使い方を見る'
+            },
+            onClick: openHelpDialog
+          },
+          [createIcon('helpCircle', 18)]
         ),
         menuBtn
       ])

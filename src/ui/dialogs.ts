@@ -928,3 +928,91 @@ export function openAccountDialog(cloudSync: CloudSyncManager): void {
     renderContent(next);
   });
 }
+
+export function openHelpDialog(): void {
+  const modal = createModal('ワリポケの使い方');
+
+  const steps: Array<{ num: string; title: string; desc: string }> = [
+    {
+      num: '1',
+      title: 'セッションを作成',
+      desc: '「新しい立て替え」から旅行や飲み会の名前とメンバー（2人以上）を登録します。名前はスペースやカンマ区切りでまとめて追加できます。'
+    },
+    {
+      num: '2',
+      title: '立て替えを記録',
+      desc: '「立て替えを記録」から金額・内容・立て替えた人・対象メンバーを入力します。全員だけでなく一部のメンバーだけの割り勘にも対応しています。'
+    },
+    {
+      num: '3',
+      title: '精算＆結果を共有',
+      desc: '最小回数の送金ルートが自動計算されます。送金カードをタップすると精算済みチェックが付き、結果をコピー・LINE等でそのまま共有できます。'
+    }
+  ];
+
+  const tips: Array<{ title: string; desc: string }> = [
+    {
+      title: '端数の丸め単位（1円 / 10円 / 100円）',
+      desc: '合計金額カード右上の「端数」ボタンから切替できます。丸めた場合は調整前の金額もあわせて確認できます。'
+    },
+    {
+      title: '記録の編集・削除・メンバー名変更',
+      desc: '立て替えカードをタップすると編集・削除できます。メンバー設定で名前チップをタップすると、過去記録を含めて一括で名前変更できます。'
+    },
+    {
+      title: '完了（アーカイブ）で整理',
+      desc: 'すべての精算が終わったらセッションを完了にすると、「完了済み」タブへ移動して一覧がすっきりします。'
+    },
+    {
+      title: 'オフライン動作＆Google 同期',
+      desc: 'ログインなしでもオフライン完結で使えます。ヘッダーから Google アカウントでログインすると、PC・スマホ間でリアルタイム同期されます。'
+    }
+  ];
+
+  modal.body.append(
+    el('section', { className: 'help-section' }, [
+      el('div', { className: 'help-section-head' }, [
+        el('h3', { className: 'help-section-title', text: 'かんたん 3 ステップ' }),
+        el('span', { className: 'eyebrow', text: 'QUICK START' })
+      ]),
+      el(
+        'ol',
+        { className: 'help-step-list' },
+        steps.map((step) =>
+          el('li', { className: 'help-step-item' }, [
+            el('span', { className: 'help-step-badge tabular-nums', text: step.num }),
+            el('div', { className: 'help-step-content' }, [
+              el('div', { className: 'help-step-title', text: step.title }),
+              el('p', { className: 'help-step-desc', text: step.desc })
+            ])
+          ])
+        )
+      )
+    ]),
+    el('section', { className: 'help-section' }, [
+      el('div', { className: 'help-section-head' }, [
+        el('h3', { className: 'help-section-title', text: '便利な機能' }),
+        el('span', { className: 'eyebrow', text: 'TIPS' })
+      ]),
+      el(
+        'div',
+        { className: 'help-tip-list' },
+        tips.map((tip) =>
+          el('div', { className: 'help-tip-card' }, [
+            el('div', { className: 'help-tip-title', text: tip.title }),
+            el('p', { className: 'help-tip-desc', text: tip.desc })
+          ])
+        )
+      )
+    ])
+  );
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-primary btn-md',
+      text: '閉じる',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    })
+  );
+}

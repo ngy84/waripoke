@@ -10,6 +10,7 @@ import {
 import {
   openAccountDialog,
   openConfirmDialog,
+  openHelpDialog,
   openSessionEditorDialog
 } from './dialogs';
 import { el, openPopupMenu } from './dom';
@@ -175,6 +176,22 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
     }
 
     headerActions.appendChild(createAccountButton());
+
+    headerActions.appendChild(
+      el(
+        'button',
+        {
+          className: 'btn btn-icon-bordered',
+          attrs: {
+            type: 'button',
+            'aria-label': '使い方を見る',
+            title: '使い方を見る'
+          },
+          onClick: openHelpDialog
+        },
+        [createIcon('helpCircle', 17)]
+      )
+    );
 
     headerActions.appendChild(
       el(

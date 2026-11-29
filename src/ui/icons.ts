@@ -22,7 +22,8 @@ export type IconName =
   | 'cloudOff'
   | 'logOut'
   | 'refresh'
-  | 'user';
+  | 'user'
+  | 'helpCircle';
 
 interface PathSpec {
   tag: 'path' | 'circle' | 'rect' | 'line' | 'polyline';
@@ -204,6 +205,19 @@ const ICON_SPECS: Record<IconName, { viewBox?: string; shapes: PathSpec[] }> = {
     shapes: [
       { tag: 'circle', attrs: { cx: '12', cy: '8.5', r: '3.5' } },
       { tag: 'path', attrs: { d: 'M5 19.5v-1a6 6 0 0 1 14 0v1' } }
+    ]
+  },
+  helpCircle: {
+    shapes: [
+      { tag: 'circle', attrs: { cx: '12', cy: '12', r: '9' } },
+      {
+        tag: 'path',
+        attrs: { d: 'M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.6' }
+      },
+      {
+        tag: 'circle',
+        attrs: { cx: '12', cy: '17.2', r: '0.9', fill: 'currentColor', stroke: 'none' }
+      }
     ]
   }
 };
