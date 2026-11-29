@@ -264,7 +264,7 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
           el('div', { className: 'brand-mark' }, [createIcon('brand', 20)]),
           el('div', { className: 'brand-text' }, [
             el('h1', { className: 'brand-title', text: 'ワリポケ' }),
-            el('p', { className: 'brand-sub', text: 'OFFLINE SPLIT LEDGER' })
+            el('p', { className: 'brand-sub', text: 'POCKET SPLIT LEDGER' })
           ])
         ]),
         filterTabs,

@@ -18,7 +18,7 @@ export default defineConfig({
       manifest: {
         name: 'ワリポケ - 立て替え精算',
         short_name: 'ワリポケ',
-        description: 'ポケット感覚で使える、オフライン完結の複数セッション対応・立て替え精算アプリ',
+        description: 'ポケット感覚で使える、複数セッション・共同編集対応の立て替え精算アプリ',
         lang: 'ja',
         start_url: './',
         scope: './',
