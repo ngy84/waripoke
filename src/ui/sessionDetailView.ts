@@ -451,16 +451,11 @@ export function renderSessionDetailView(
           [createIcon('arrowLeft', 17)]
         ),
         el('div', { className: 'detail-title-wrap' }, [
-          el('h1', { className: 'detail-title', text: current.title }),
-          isSharedMode
-            ? el('span', { className: 'shared-badge', attrs: { title: 'リアルタイム共同編集中' } }, [
-                createIcon('link', 11),
-                '共同編集'
-              ])
-            : null,
-          current.isArchived
-            ? el('span', { className: 'status-badge done', text: '完了' })
-            : null
+          el('h1', {
+            className: 'detail-title',
+            text: current.title,
+            attrs: { title: current.title }
+          })
         ]),
         el(
           'button',
@@ -556,10 +551,25 @@ export function renderSessionDetailView(
     const heroSection = el('section', { className: 'detail-hero-wrap' }, [
       el('div', { className: 'detail-hero-card' }, [
         el('div', { className: 'detail-hero-amount-block' }, [
-          el('div', {
-            className: 'detail-hero-label',
-            text: isSharedMode ? 'SHARED SESSION · LIVE' : 'TOTAL EXPENSES'
-          }),
+          el('div', { className: 'detail-hero-label-row' }, [
+            el('span', {
+              className: 'detail-hero-label',
+              text: '立て替え合計'
+            }),
+            isSharedMode
+              ? el(
+                  'span',
+                  {
+                    className: 'hero-status-badge',
+                    attrs: { title: 'リアルタイム共同編集中' }
+                  },
+                  [createIcon('link', 11), '共同編集']
+                )
+              : null,
+            current.isArchived
+              ? el('span', { className: 'hero-status-badge done', text: '完了' })
+              : null
+          ]),
           el('div', {
             className: 'detail-hero-amount',
             text: formatYen(summary.totalExpenseYen)
