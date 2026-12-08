@@ -12,11 +12,13 @@ import {
   getEffectiveExchangeRate,
   getForeignCurrencySpec,
   isForeignCurrencyCode,
+  isRepaymentExpense,
   normalizeExchangeRate,
   normalizeForeignAmount,
   roundingUnitFromStep,
   type CurrencyCode,
   type Expense,
+  type ExpenseKind,
   type ForeignCurrencyCode,
   type Member,
   type SplitSession
@@ -41,6 +43,7 @@ export interface PersistedSharedMeta {
 
 export interface PersistedSharedExpense {
   id: string;
+  kind?: ExpenseKind;
   title: string;
   amountYen: number;
   currency?: CurrencyCode;
@@ -80,6 +83,9 @@ export function serializeSharedExpense(e: Expense): PersistedSharedExpense {
     memo: e.memo,
     createdAt: e.createdAt
   };
+  if (isRepaymentExpense(e)) {
+    result.kind = 'repayment';
+  }
   if (
     isForeignCurrencyCode(e.currency) &&
     typeof e.originalAmount === 'number' &&
@@ -116,6 +122,9 @@ export function parseSharedExpense(id: string, raw: unknown): Expense | null {
     memo: typeof obj.memo === 'string' ? obj.memo : '',
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now()
   };
+  if (obj.kind === 'repayment') {
+    parsed.kind = 'repayment';
+  }
   if (
     isForeignCurrencyCode(obj.currency) &&
     typeof obj.originalAmount === 'number' &&

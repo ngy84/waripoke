@@ -251,4 +251,131 @@ describe('SettlementCalculator', () => {
     expect(formatForeignAmount(120.5, 'TWD')).toBe('NT$120.5');
     expect(formatRateLabel('TWD', 4.85)).toBe('1 NT$ = 4.85円');
   });
+
+  it('partialRepayment: 事前部分精算は総費用に含めず残額から差し引き、外貨レート変更にも連動する', () => {
+    const a: Member = { id: 'a', name: '太郎' };
+    const b: Member = { id: 'b', name: '花子' };
+
+    const session = createBaseSession({
+      title: '台湾旅行',
+      members: [a, b],
+      foreignCurrency: 'TWD',
+      exchangeRate: 4.8,
+      expenses: [
+        {
+          id: 'e1',
+          title: '航空券',
+          amountYen: 20000,
+          payerId: a.id,
+          participantIds: [a.id, b.id],
+          memo: '',
+          createdAt: 100
+        },
+        {
+          id: 'r1',
+          kind: 'repayment',
+          title: '航空券先払い',
+          amountYen: 3000,
+          payerId: b.id,
+          participantIds: [a.id],
+          memo: 'PayPay',
+          createdAt: 200
+        },
+        {
+          id: 'r2',
+          kind: 'repayment',
+          title: '事前精算',
+          amountYen: 2400,
+          currency: 'TWD',
+          originalAmount: 500,
+          payerId: b.id,
+          participantIds: [a.id],
+          memo: '',
+          createdAt: 300
+        },
+        // 自分自身への不正送金は無視される
+        {
+          id: 'r-invalid',
+          kind: 'repayment',
+          title: '無効',
+          amountYen: 9999,
+          payerId: b.id,
+          participantIds: [b.id],
+          memo: '',
+          createdAt: 400
+        }
+      ]
+    });
+
+    // 総費用は航空券の ¥20,000 のみ（事前精算は含めない）
+    // 事前精算合計 = ¥3,000 + NT$500(¥2,400) = ¥5,400
+    // B の残り精算額 = ¥10,000 - ¥5,400 = ¥4,600
+    const summary = calculateSettlement(session);
+    expect(summary.totalExpenseYen).toBe(20000);
+    expect(getSessionTotalAmountYen(session)).toBe(20000);
+    expect(summary.totalRepaymentYen).toBe(5400);
+    expect(summary.balances.reduce((acc, item) => acc + item.netYen, 0)).toBe(0);
+
+    const aBal = summary.balances.find((item) => item.member.id === 'a')!;
+    const bBal = summary.balances.find((item) => item.member.id === 'b')!;
+    expect(aBal.paidYen).toBe(20000);
+    expect(aBal.owedYen).toBe(10000);
+    expect(aBal.repaidInYen).toBe(5400);
+    expect(aBal.netYen).toBe(4600);
+    expect(bBal.repaidOutYen).toBe(5400);
+    expect(bBal.netYen).toBe(-4600);
+
+    expect(summary.transfers).toHaveLength(1);
+    expect(summary.transfers[0].from.id).toBe('b');
+    expect(summary.transfers[0].to.id).toBe('a');
+    expect(summary.transfers[0].displayAmountYen).toBe(4600);
+
+    // レートを 5.0円 に変更すると NT$500 = ¥2,500 になり、残額が ¥4,500 へ自動再計算される
+    const updatedRate = calculateSettlement({ ...session, exchangeRate: 5.0 });
+    expect(updatedRate.totalExpenseYen).toBe(20000);
+    expect(updatedRate.totalRepaymentYen).toBe(5500);
+    expect(updatedRate.transfers[0].displayAmountYen).toBe(4500);
+    expect(updatedRate.balances.reduce((acc, item) => acc + item.netYen, 0)).toBe(0);
+
+    // 共有テキストに事前精算のサマリと内訳が含まれる
+    const shareText = buildShareText({ ...session, exchangeRate: 5.0 }, updatedRate);
+    expect(shareText).toContain('立て替え合計: ¥20,000（1件）');
+    expect(shareText).toContain('事前精算済み: ¥5,500（2件）');
+    expect(shareText).toContain('▼ 事前精算');
+    expect(shareText).toContain('・花子 → 太郎: ¥3,000（航空券先払い）');
+    expect(shareText).toContain('・花子 → 太郎: NT$500（¥2,500）');
+
+    // 過剰に事前精算した（¥12,000）場合は逆方向の返金ルートが計算される
+    const overpaid = calculateSettlement(
+      createBaseSession({
+        members: [a, b],
+        expenses: [
+          {
+            id: 'e1',
+            title: '航空券',
+            amountYen: 20000,
+            payerId: a.id,
+            participantIds: [a.id, b.id],
+            memo: '',
+            createdAt: 100
+          },
+          {
+            id: 'r-over',
+            kind: 'repayment',
+            title: '事前精算',
+            amountYen: 12000,
+            payerId: b.id,
+            participantIds: [a.id],
+            memo: '',
+            createdAt: 200
+          }
+        ]
+      })
+    );
+    expect(overpaid.transfers).toHaveLength(1);
+    expect(overpaid.transfers[0].from.id).toBe('a');
+    expect(overpaid.transfers[0].to.id).toBe('b');
+    expect(overpaid.transfers[0].displayAmountYen).toBe(2000);
+    expect(overpaid.balances.reduce((acc, item) => acc + item.netYen, 0)).toBe(0);
+  });
 });

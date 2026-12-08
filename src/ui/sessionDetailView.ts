@@ -18,12 +18,14 @@ import {
   getEffectiveExchangeRate,
   isForeignCurrencyCode,
   isForeignExpense,
+  isRepaymentExpense,
   normalizeForeignAmount,
   recalculateExpensesForRate,
   resolveExpenseAmountYen,
   roundingUnitLabel,
   type CurrencyCode,
   type Expense,
+  type ExpenseKind,
   type SplitSession
 } from '../model/types';
 import {
@@ -33,7 +35,8 @@ import {
   openHelpDialog,
   openRoundingPickerDialog,
   openSessionEditorDialog,
-  openShareSessionDialog
+  openShareSessionDialog,
+  type RepaymentPrefill
 } from './dialogs';
 import { el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
@@ -286,7 +289,10 @@ export function renderSessionDetailView(
     });
   };
 
-  const openAddExpenseDialog = () => {
+  const openAddExpenseDialog = (
+    initialKind: ExpenseKind = 'expense',
+    prefillRepayment?: RepaymentPrefill
+  ) => {
     if (!session) return;
     const current = session;
     const effectiveRate = getEffectiveExchangeRate(current);
@@ -300,9 +306,12 @@ export function renderSessionDetailView(
         (lastUsedCurrency === 'JPY' || lastUsedCurrency === current.foreignCurrency)
           ? lastUsedCurrency
           : current.foreignCurrency ?? 'JPY',
+      initialKind,
+      prefillRepayment,
       onSave: (payload) => {
         const newExpense: Expense = {
           id: generateId(),
+          ...(payload.kind === 'repayment' ? { kind: 'repayment' as const } : {}),
           title: payload.title,
           amountYen: payload.amountYen,
           payerId: payload.payerId,
@@ -318,9 +327,14 @@ export function renderSessionDetailView(
               }
             : {})
         };
-        lastUsedPayerId = payload.payerId;
-        lastUsedCurrency = payload.currency ?? 'JPY';
+        if (payload.kind !== 'repayment') {
+          lastUsedPayerId = payload.payerId;
+          lastUsedCurrency = payload.currency ?? 'JPY';
+        }
         persistUpsertExpense(newExpense, false);
+        if (payload.kind === 'repayment') {
+          showToast('事前精算を記録しました');
+        }
       }
     });
   };
@@ -512,14 +526,31 @@ export function renderSessionDetailView(
     const effectiveRate = getEffectiveExchangeRate(current);
     let foreignSumOriginal = 0;
     let foreignSumYen = 0;
+    const repaymentCount = current.expenses.filter((e) => isRepaymentExpense(e)).length;
     if (current.foreignCurrency) {
       for (const exp of current.expenses) {
-        if (isForeignExpense(exp) && exp.currency === current.foreignCurrency) {
+        if (
+          !isRepaymentExpense(exp) &&
+          isForeignExpense(exp) &&
+          exp.currency === current.foreignCurrency
+        ) {
           foreignSumOriginal += exp.originalAmount ?? 0;
           foreignSumYen += resolveExpenseAmountYen(exp, current);
         }
       }
       foreignSumOriginal = normalizeForeignAmount(foreignSumOriginal);
+    }
+
+    const heroSubParts: string[] = [];
+    if (current.foreignCurrency && foreignSumOriginal > 0) {
+      heroSubParts.push(
+        `うち ${formatForeignAmount(foreignSumOriginal, current.foreignCurrency)}（換算 ${formatYen(foreignSumYen)}）`
+      );
+    }
+    if (repaymentCount > 0 && summary.totalRepaymentYen > 0) {
+      heroSubParts.push(
+        `事前精算 ${formatYen(summary.totalRepaymentYen)}（${repaymentCount}件）`
+      );
     }
 
     const heroSection = el('section', { className: 'detail-hero-wrap' }, [
@@ -533,10 +564,10 @@ export function renderSessionDetailView(
             className: 'detail-hero-amount',
             text: formatYen(summary.totalExpenseYen)
           }),
-          current.foreignCurrency && foreignSumOriginal > 0
+          heroSubParts.length > 0
             ? el('div', {
                 className: 'detail-hero-sub tabular-nums',
-                text: `うち ${formatForeignAmount(foreignSumOriginal, current.foreignCurrency)}（換算 ${formatYen(foreignSumYen)}）`
+                text: heroSubParts.join(' · ')
               })
             : null
         ]),
@@ -669,21 +700,32 @@ export function renderSessionDetailView(
     container.appendChild(
       el('div', { className: 'pane-header' }, [
         el('div', { className: 'pane-header-title-wrap' }, [
-          el('h2', { className: 'pane-title', text: '立て替え記録' }),
+          el('h2', { className: 'pane-title', text: '立て替え・事前精算' }),
           el('span', {
             className: 'pane-count tabular-nums',
             text: `${current.expenses.length}件`
           })
         ]),
-        el(
-          'button',
-          {
-            className: 'btn btn-primary btn-sm',
-            attrs: { type: 'button' },
-            onClick: openAddExpenseDialog
-          },
-          [createIcon('plus', 15), '立て替えを記録']
-        )
+        el('div', { className: 'pane-header-actions' }, [
+          el(
+            'button',
+            {
+              className: 'btn btn-outlined btn-sm',
+              attrs: { type: 'button' },
+              onClick: () => openAddExpenseDialog('repayment')
+            },
+            [createIcon('arrowRight', 14), '事前精算']
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-primary btn-sm',
+              attrs: { type: 'button' },
+              onClick: () => openAddExpenseDialog('expense')
+            },
+            [createIcon('plus', 15), '立て替えを記録']
+          )
+        ])
       ])
     );
 
@@ -701,17 +743,9 @@ export function renderSessionDetailView(
     } else {
       const list = el('div', { className: 'expense-list' });
       for (const expense of sortedExpenses) {
+        const isRepayment = isRepaymentExpense(expense);
         const payerName = memberMap.get(expense.payerId)?.name ?? '不明';
-        const validIds = Array.from(new Set(expense.participantIds)).filter((id) =>
-          memberMap.has(id)
-        );
-        const targetLabel =
-          validIds.length === current.members.length
-            ? `全員 (${current.members.length}人)`
-            : validIds.map((id) => memberMap.get(id)?.name ?? '').join('、');
         const resolvedYen = resolveExpenseAmountYen(expense, current);
-        const perPerson =
-          validIds.length > 0 ? Math.trunc(resolvedYen / validIds.length) : 0;
         const isForeign =
           isForeignCurrencyCode(expense.currency) &&
           typeof expense.originalAmount === 'number' &&
@@ -736,10 +770,45 @@ export function renderSessionDetailView(
               text: formatYen(resolvedYen)
             });
 
+        let metaNode: HTMLElement;
+        if (isRepayment) {
+          const recipientId = expense.participantIds.find(
+            (id) => memberMap.has(id) && id !== expense.payerId
+          );
+          const recipientName =
+            (recipientId ? memberMap.get(recipientId)?.name : undefined) ?? '不明';
+          metaNode = el('div', { className: 'expense-meta' }, [
+            el('span', { className: 'meta-pill repayment', text: '事前精算' }),
+            el('span', { className: 'repayment-parties' }, [
+              el('span', { text: payerName }),
+              createIcon('arrowRight', 12, 'transfer-arrow'),
+              el('span', { text: recipientName })
+            ])
+          ]);
+        } else {
+          const validIds = Array.from(new Set(expense.participantIds)).filter((id) =>
+            memberMap.has(id)
+          );
+          const targetLabel =
+            validIds.length === current.members.length
+              ? `全員 (${current.members.length}人)`
+              : validIds.map((id) => memberMap.get(id)?.name ?? '').join('、');
+          const perPerson =
+            validIds.length > 0 ? Math.trunc(resolvedYen / validIds.length) : 0;
+          metaNode = el('div', { className: 'expense-meta' }, [
+            el('span', { className: 'meta-pill', text: `${payerName} 立替` }),
+            el('span', { text: `対象: ${targetLabel}` }),
+            el('span', {
+              className: 'expense-per-person',
+              text: `1人 ${formatYen(perPerson)}`
+            })
+          ]);
+        }
+
         const card = el(
           'article',
           {
-            className: 'card expense-card',
+            className: isRepayment ? 'card expense-card is-repayment' : 'card expense-card',
             onClick: () => {
               openExpenseEditorDialog({
                 members: current.members,
@@ -747,10 +816,13 @@ export function renderSessionDetailView(
                 foreignCurrency: current.foreignCurrency,
                 exchangeRate: getEffectiveExchangeRate(current),
                 onSave: (payload) => {
-                  lastUsedPayerId = payload.payerId;
-                  lastUsedCurrency = payload.currency ?? 'JPY';
+                  if (payload.kind !== 'repayment') {
+                    lastUsedPayerId = payload.payerId;
+                    lastUsedCurrency = payload.currency ?? 'JPY';
+                  }
                   const updatedExpense: Expense = {
                     id: expense.id,
+                    ...(payload.kind === 'repayment' ? { kind: 'repayment' as const } : {}),
                     title: payload.title,
                     amountYen: payload.amountYen,
                     payerId: payload.payerId,
@@ -779,14 +851,7 @@ export function renderSessionDetailView(
               el('span', { className: 'expense-title', text: expense.title }),
               amountNode
             ]),
-            el('div', { className: 'expense-meta' }, [
-              el('span', { className: 'meta-pill', text: `${payerName} 立替` }),
-              el('span', { text: `対象: ${targetLabel}` }),
-              el('span', {
-                className: 'expense-per-person',
-                text: `1人 ${formatYen(perPerson)}`
-              })
-            ]),
+            metaNode,
             expense.memo.trim().length > 0
               ? el('div', {
                   className: 'expense-memo',
@@ -804,9 +869,18 @@ export function renderSessionDetailView(
       el(
         'button',
         {
-          className: 'btn btn-primary btn-lg',
+          className: 'btn btn-outlined btn-lg bottom-cta-sub',
           attrs: { type: 'button' },
-          onClick: openAddExpenseDialog
+          onClick: () => openAddExpenseDialog('repayment')
+        },
+        [createIcon('arrowRight', 16), '事前精算']
+      ),
+      el(
+        'button',
+        {
+          className: 'btn btn-primary btn-lg bottom-cta-main',
+          attrs: { type: 'button' },
+          onClick: () => openAddExpenseDialog('expense')
         },
         [createIcon('plus', 18), '立て替えを記録']
       )
@@ -871,7 +945,15 @@ export function renderSessionDetailView(
           className: 'section-caption',
           text: '精算方法（タップで精算済みを切替）'
         }),
-        el('span', { className: 'eyebrow', text: 'SETTLEMENT' })
+        el(
+          'button',
+          {
+            className: 'btn btn-outlined btn-xs',
+            attrs: { type: 'button' },
+            onClick: () => openAddExpenseDialog('repayment')
+          },
+          [createIcon('plus', 13), '事前精算']
+        )
       ])
     );
 
@@ -934,10 +1016,30 @@ export function renderSessionDetailView(
               ]),
               el('div', { className: 'transfer-sub', text: subText })
             ]),
-            el('div', {
-              className: 'transfer-amount',
-              text: formatYen(transfer.displayAmountYen)
-            })
+            el('div', { className: 'transfer-right' }, [
+              el('div', {
+                className: 'transfer-amount',
+                text: formatYen(transfer.displayAmountYen)
+              }),
+              !isDone
+                ? el('button', {
+                    className: 'transfer-partial-btn',
+                    text: '一部精算',
+                    attrs: {
+                      type: 'button',
+                      title: `${transfer.from.name}から${transfer.to.name}への一部精算を記録`
+                    },
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      openAddExpenseDialog('repayment', {
+                        fromId: transfer.from.id,
+                        toId: transfer.to.id,
+                        remainingAmountYen: transfer.rawAmountYen
+                      });
+                    }
+                  })
+                : null
+            ])
           ]
         );
         transfersList.appendChild(card);
@@ -1010,13 +1112,24 @@ export function renderSessionDetailView(
             ? 'balance-net negative'
             : 'balance-net zero';
 
+      const detailParts = [
+        `支払 ${formatYen(balance.paidYen)}`,
+        `負担 ${formatYen(balance.owedYen)}`
+      ];
+      if (balance.repaidOutYen > 0) {
+        detailParts.push(`事前送金 ${formatYen(balance.repaidOutYen)}`);
+      }
+      if (balance.repaidInYen > 0) {
+        detailParts.push(`事前受取 ${formatYen(balance.repaidInYen)}`);
+      }
+
       balancesCard.appendChild(
         el('div', { className: 'balance-row' }, [
           el('div', {}, [
             el('div', { className: 'balance-name', text: balance.member.name }),
             el('div', {
               className: 'balance-detail',
-              text: `支払 ${formatYen(balance.paidYen)} / 負担 ${formatYen(balance.owedYen)}`
+              text: detailParts.join(' / ')
             })
           ]),
           el('div', { className: netClass, text: netText })

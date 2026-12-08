@@ -244,4 +244,49 @@ describe('SessionRepository', () => {
     expect(recovered?.expenses[0].currency).toBeUndefined();
     expect(recovered?.expenses[0].originalAmount).toBeUndefined();
   });
+
+  it('事前部分精算（kind: repayment）の保存・復元ができる', () => {
+    const repo = new SessionRepository(storage);
+    const session: SplitSession = {
+      id: 'repay-1',
+      title: '温泉旅行',
+      members: [
+        { id: 'm1', name: '太郎' },
+        { id: 'm2', name: '花子' }
+      ],
+      expenses: [
+        {
+          id: 'e1',
+          title: '宿',
+          amountYen: 20000,
+          payerId: 'm1',
+          participantIds: ['m1', 'm2'],
+          memo: '',
+          createdAt: 1000
+        },
+        {
+          id: 'r1',
+          kind: 'repayment',
+          title: '一部先払い',
+          amountYen: 5000,
+          payerId: 'm2',
+          participantIds: ['m1'],
+          memo: '現金',
+          createdAt: 2000
+        }
+      ],
+      roundingUnit: 1,
+      settledTransferKeys: [],
+      isArchived: false,
+      createdAt: 1000,
+      updatedAt: 1000
+    };
+
+    repo.upsertSession(session);
+    const loaded = repo.getSession('repay-1');
+    expect(loaded?.expenses[0].kind).toBeUndefined();
+    expect(loaded?.expenses[1].kind).toBe('repayment');
+    expect(loaded?.expenses[1].payerId).toBe('m2');
+    expect(loaded?.expenses[1].participantIds).toEqual(['m1']);
+  });
 });

@@ -4,6 +4,7 @@ import {
   getForeignCurrencySpec,
   getTransferKey,
   isForeignCurrencyCode,
+  isRepaymentExpense,
   resolveExpenseAmountYen,
   type Member,
   type MemberBalance,
@@ -33,19 +34,39 @@ export function calculateSettlement(session: SplitSession): SettlementSummary {
   const memberMap = new Map<string, Member>();
   const paidMap = new Map<string, number>();
   const owedMap = new Map<string, number>();
+  const repaidOutMap = new Map<string, number>();
+  const repaidInMap = new Map<string, number>();
 
   for (const member of session.members) {
     memberMap.set(member.id, member);
     paidMap.set(member.id, 0);
     owedMap.set(member.id, 0);
+    repaidOutMap.set(member.id, 0);
+    repaidInMap.set(member.id, 0);
   }
 
   let totalExpense = 0;
+  let totalRepayment = 0;
 
   for (const expense of session.expenses) {
     const amountYen = resolveExpenseAmountYen(expense, session);
     if (amountYen <= 0) continue;
     if (!memberMap.has(expense.payerId)) continue;
+
+    if (isRepaymentExpense(expense)) {
+      const recipientId = expense.participantIds.find(
+        (id) => memberMap.has(id) && id !== expense.payerId
+      );
+      if (!recipientId) continue;
+
+      totalRepayment += amountYen;
+      repaidOutMap.set(
+        expense.payerId,
+        (repaidOutMap.get(expense.payerId) ?? 0) + amountYen
+      );
+      repaidInMap.set(recipientId, (repaidInMap.get(recipientId) ?? 0) + amountYen);
+      continue;
+    }
 
     const validParticipants = Array.from(new Set(expense.participantIds)).filter((id) =>
       memberMap.has(id)
@@ -73,11 +94,15 @@ export function calculateSettlement(session: SplitSession): SettlementSummary {
   const balances: MemberBalance[] = session.members.map((member) => {
     const paidYen = paidMap.get(member.id) ?? 0;
     const owedYen = owedMap.get(member.id) ?? 0;
+    const repaidOutYen = repaidOutMap.get(member.id) ?? 0;
+    const repaidInYen = repaidInMap.get(member.id) ?? 0;
     return {
       member,
       paidYen,
       owedYen,
-      netYen: paidYen - owedYen
+      repaidOutYen,
+      repaidInYen,
+      netYen: paidYen - owedYen + (repaidOutYen - repaidInYen)
     };
   });
 
@@ -123,6 +148,7 @@ export function calculateSettlement(session: SplitSession): SettlementSummary {
     balances,
     transfers,
     totalExpenseYen: totalExpense,
+    totalRepaymentYen: totalRepayment,
     roundingUnit: session.roundingUnit
   };
 }
@@ -163,6 +189,15 @@ export function buildShareText(
   session: SplitSession,
   summary: SettlementSummary
 ): string {
+  const memberMap = new Map(session.members.map((m) => [m.id, m]));
+  const normalExpenses = session.expenses.filter((e) => !isRepaymentExpense(e));
+  const repayments = session.expenses.filter((e) => {
+    if (!isRepaymentExpense(e)) return false;
+    if (!memberMap.has(e.payerId)) return false;
+    if (resolveExpenseAmountYen(e, session) <= 0) return false;
+    return e.participantIds.some((id) => memberMap.has(id) && id !== e.payerId);
+  });
+
   const lines: string[] = [];
   lines.push('【ワリポケ 精算まとめ】');
   lines.push(`■ ${session.title}`);
@@ -170,8 +205,13 @@ export function buildShareText(
     `メンバー(${session.members.length}人): ${session.members.map((m) => m.name).join('・')}`
   );
   lines.push(
-    `立て替え合計: ${formatYen(summary.totalExpenseYen)}（${session.expenses.length}件）`
+    `立て替え合計: ${formatYen(summary.totalExpenseYen)}（${normalExpenses.length}件）`
   );
+  if (repayments.length > 0 && summary.totalRepaymentYen > 0) {
+    lines.push(
+      `事前精算済み: ${formatYen(summary.totalRepaymentYen)}（${repayments.length}件）`
+    );
+  }
   const effectiveRate = getEffectiveExchangeRate(session);
   if (session.foreignCurrency && effectiveRate !== undefined) {
     lines.push(`為替レート: ${formatRateLabel(session.foreignCurrency, effectiveRate)}`);
@@ -199,11 +239,10 @@ export function buildShareText(
     }
   }
 
-  if (session.expenses.length > 0) {
-    const memberMap = new Map(session.members.map((m) => [m.id, m]));
+  if (normalExpenses.length > 0) {
     lines.push('');
     lines.push('▼ 内訳');
-    const sortedExpenses = [...session.expenses].sort(
+    const sortedExpenses = [...normalExpenses].sort(
       (a, b) => a.createdAt - b.createdAt
     );
     for (const e of sortedExpenses) {
@@ -221,6 +260,39 @@ export function buildShareText(
         lines.push(
           `・${e.title}: ${formatYen(resolvedYen)}（${payer}が立替 / 対象${e.participantIds.length}人）`
         );
+      }
+    }
+  }
+
+  if (repayments.length > 0) {
+    lines.push('');
+    lines.push('▼ 事前精算');
+    const sortedRepayments = [...repayments].sort(
+      (a, b) => a.createdAt - b.createdAt
+    );
+    for (const r of sortedRepayments) {
+      const fromName = memberMap.get(r.payerId)?.name ?? '不明';
+      const toId = r.participantIds.find((id) => memberMap.has(id) && id !== r.payerId);
+      const toName = (toId ? memberMap.get(toId)?.name : undefined) ?? '不明';
+      const resolvedYen = resolveExpenseAmountYen(r, session);
+      const customLabel =
+        r.title.trim().length > 0 && r.title.trim() !== '事前精算'
+          ? r.title.trim()
+          : '';
+      if (
+        isForeignCurrencyCode(r.currency) &&
+        typeof r.originalAmount === 'number' &&
+        r.originalAmount > 0
+      ) {
+        const note = customLabel
+          ? `（${formatYen(resolvedYen)} / ${customLabel}）`
+          : `（${formatYen(resolvedYen)}）`;
+        lines.push(
+          `・${fromName} → ${toName}: ${formatForeignAmount(r.originalAmount, r.currency)}${note}`
+        );
+      } else {
+        const note = customLabel ? `（${customLabel}）` : '';
+        lines.push(`・${fromName} → ${toName}: ${formatYen(resolvedYen)}${note}`);
       }
     }
   }

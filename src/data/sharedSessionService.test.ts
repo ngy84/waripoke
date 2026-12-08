@@ -116,4 +116,24 @@ describe('sharedSessionService helpers', () => {
     expect(session?.expenses[0].currency).toBe('TWD');
     expect(session?.expenses[0].originalAmount).toBe(100);
   });
+
+  it('共有セッションで事前部分精算（kind: repayment）のシリアライズ・復元ができる', () => {
+    const serialized = serializeSharedExpense({
+      id: 'r1',
+      kind: 'repayment',
+      title: '事前精算',
+      amountYen: 3000,
+      payerId: 'm2',
+      participantIds: ['m1'],
+      memo: 'PayPay',
+      createdAt: 1500
+    });
+    expect(serialized.kind).toBe('repayment');
+    expect(serialized.amountYen).toBe(3000);
+
+    const parsed = parseSharedExpense('r1', serialized);
+    expect(parsed?.kind).toBe('repayment');
+    expect(parsed?.payerId).toBe('m2');
+    expect(parsed?.participantIds).toEqual(['m1']);
+  });
 });

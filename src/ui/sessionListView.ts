@@ -11,6 +11,7 @@ import {
   getEffectiveExchangeRate,
   getForeignCurrencySpec,
   getSessionTotalAmountYen,
+  isRepaymentExpense,
   recalculateExpensesForRate,
   type SplitSession
 } from '../model/types';
@@ -460,6 +461,13 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
       : null;
     const effectiveRate = getEffectiveExchangeRate(session);
 
+    const repaymentCount = session.expenses.filter((e) => isRepaymentExpense(e)).length;
+    const normalExpenseCount = session.expenses.length - repaymentCount;
+    const countLabel =
+      repaymentCount > 0
+        ? `立て替え ${normalExpenseCount}件 · 事前精算 ${repaymentCount}件`
+        : `記録 ${session.expenses.length}件`;
+
     const card = el(
       'article',
       {
@@ -506,7 +514,7 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
         el('div', { className: 'session-card-bottom' }, [
           el('span', {
             className: 'session-card-count',
-            text: `記録 ${session.expenses.length}件`
+            text: countLabel
           }),
           el('div', { className: 'session-card-total-wrap' }, [
             el('span', {

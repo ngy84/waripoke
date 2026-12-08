@@ -1,5 +1,7 @@
 export type RoundingUnit = 1 | 10 | 100;
 
+export type ExpenseKind = 'expense' | 'repayment';
+
 export type CurrencyCode = 'JPY' | 'TWD';
 export type ForeignCurrencyCode = Exclude<CurrencyCode, 'JPY'>;
 
@@ -56,6 +58,10 @@ export function isForeignExpense(expense: Pick<Expense, 'currency' | 'originalAm
     Number.isFinite(expense.originalAmount) &&
     expense.originalAmount > 0
   );
+}
+
+export function isRepaymentExpense(expense: Pick<Expense, 'kind'>): boolean {
+  return expense.kind === 'repayment';
 }
 
 /**
@@ -161,13 +167,17 @@ export interface Member {
 
 export interface Expense {
   id: string;
+  /** 記録種別（未指定または 'expense' は通常の立て替え、'repayment' は事前部分精算） */
+  kind?: ExpenseKind;
   title: string;
   amountYen: number;
   /** 入力時の通貨コード（未指定または 'JPY' は日本円） */
   currency?: CurrencyCode;
   /** 外貨で入力した場合の元金額（currency が外貨のときに保持） */
   originalAmount?: number;
+  /** 立て替えた人（repayment の場合は送金した人） */
   payerId: string;
+  /** 対象メンバー（repayment の場合は受取人1名） */
   participantIds: string[];
   memo: string;
   createdAt: number;
@@ -195,6 +205,10 @@ export interface MemberBalance {
   member: Member;
   paidYen: number;
   owedYen: number;
+  /** 事前部分精算で送金した合計（円換算） */
+  repaidOutYen: number;
+  /** 事前部分精算で受け取った合計（円換算） */
+  repaidInYen: number;
   netYen: number;
 }
 
@@ -210,12 +224,15 @@ export interface SettlementSummary {
   balances: MemberBalance[];
   transfers: SettlementTransfer[];
   totalExpenseYen: number;
+  /** 事前部分精算の合計（円換算） */
+  totalRepaymentYen: number;
   roundingUnit: RoundingUnit;
 }
 
 export function getSessionTotalAmountYen(session: SplitSession): number {
   return session.expenses.reduce(
-    (sum, expense) => sum + resolveExpenseAmountYen(expense, session),
+    (sum, expense) =>
+      isRepaymentExpense(expense) ? sum : sum + resolveExpenseAmountYen(expense, session),
     0
   );
 }

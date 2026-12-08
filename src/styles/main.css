@@ -268,6 +268,13 @@ input:focus-visible {
   opacity: 0.92;
 }
 
+.btn-xs {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+
 .btn-sm {
   height: 36px;
   padding: 0 12px;
@@ -946,6 +953,13 @@ input:focus-visible {
   min-width: 0;
 }
 
+.pane-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .pane-title {
   margin: 0;
   font-size: 16px;
@@ -977,6 +991,11 @@ input:focus-visible {
   cursor: pointer;
   transition: transform 0.1s ease, border-color 0.15s ease,
     background-color 0.15s ease;
+}
+
+.expense-card.is-repayment {
+  border-left: 3px solid var(--wp-positive);
+  background: var(--wp-card-bg);
 }
 
 .expense-card:hover {
@@ -1051,6 +1070,20 @@ input:focus-visible {
   color: var(--wp-text-primary);
 }
 
+.meta-pill.repayment {
+  background: var(--wp-positive-bg);
+  border-color: var(--wp-positive-border);
+  color: var(--wp-positive);
+}
+
+.repayment-parties {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--wp-text-primary);
+}
+
 .expense-per-person {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
@@ -1077,10 +1110,17 @@ input:focus-visible {
   border-top: 1px solid var(--wp-divider);
   padding: 12px var(--wp-gutter) calc(12px + env(safe-area-inset-bottom));
   z-index: 10;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
 }
 
 .bottom-cta-bar .btn {
   width: 100%;
+}
+
+.bottom-cta-sub {
+  padding: 0 14px;
 }
 
 /* ===== 精算タブ ===== */
@@ -1204,6 +1244,14 @@ input:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.transfer-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 .transfer-amount {
   font-size: 18px;
   font-weight: 800;
@@ -1211,6 +1259,28 @@ input:focus-visible {
   color: var(--wp-text-primary);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.transfer-partial-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--wp-radius-pill);
+  border: 1px solid var(--wp-divider);
+  background: var(--wp-surface);
+  color: var(--wp-text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.transfer-partial-btn:hover {
+  border-color: var(--wp-border-strong);
+  color: var(--wp-text-primary);
+  background: var(--wp-card-bg);
 }
 
 .transfer-card.done .transfer-parties,
@@ -1431,6 +1501,22 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.field-group-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.repayment-hint-banner {
+  padding: 9px 12px;
+  border-radius: var(--wp-radius-sm);
+  background: var(--wp-positive-bg);
+  border: 1px solid var(--wp-positive-border);
+  color: var(--wp-positive);
+  font-size: 12.5px;
+  font-weight: 700;
 }
 
 .field-label-row {

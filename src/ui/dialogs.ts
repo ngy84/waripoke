@@ -18,10 +18,12 @@ import {
   getEffectiveExchangeRate,
   getForeignCurrencySpec,
   isForeignExpense,
+  isRepaymentExpense,
   normalizeExchangeRate,
   normalizeForeignAmount,
   type CurrencyCode,
   type Expense,
+  type ExpenseKind,
   type ForeignCurrencyCode,
   type Member,
   ROUNDING_OPTIONS,
@@ -32,9 +34,11 @@ import { el, showToast } from './dom';
 import { createIcon } from './icons';
 
 const QUICK_TITLES = ['食事', '飲み会', '交通', '宿', '買い物', 'チケット'];
+const QUICK_REPAYMENT_TITLES = ['事前精算', '一部精算', '現金手渡し', 'PayPay', '振込'];
 
 interface ModalHandle {
   close: () => void;
+  setTitle: (title: string) => void;
   body: HTMLDivElement;
   footer: HTMLDivElement;
 }
@@ -59,8 +63,9 @@ function createModal(title: string, onClose?: () => void): ModalHandle {
     if (e.key === 'Escape') close();
   };
 
+  const titleEl = el('h2', { className: 'modal-title', text: title });
   const header = el('div', { className: 'modal-header' }, [
-    el('h2', { className: 'modal-title', text: title }),
+    titleEl,
     el(
       'button',
       {
@@ -83,7 +88,14 @@ function createModal(title: string, onClose?: () => void): ModalHandle {
   window.addEventListener('keydown', onKeyDown);
   document.body.appendChild(backdrop);
 
-  return { close, body, footer };
+  return {
+    close,
+    setTitle: (nextTitle: string) => {
+      titleEl.textContent = nextTitle;
+    },
+    body,
+    footer
+  };
 }
 
 export function openConfirmDialog(options: {
@@ -232,6 +244,7 @@ export interface SessionEditorResult {
 }
 
 export interface ExpenseSavePayload {
+  kind?: ExpenseKind;
   title: string;
   amountYen: number;
   currency?: CurrencyCode;
@@ -239,6 +252,12 @@ export interface ExpenseSavePayload {
   payerId: string;
   participantIds: string[];
   memo: string;
+}
+
+export interface RepaymentPrefill {
+  fromId: string;
+  toId: string;
+  remainingAmountYen?: number;
 }
 
 export function openExchangeRateDialog(options: {
@@ -695,6 +714,8 @@ export function openExpenseEditorDialog(options: {
   foreignCurrency?: ForeignCurrencyCode;
   exchangeRate?: number;
   defaultCurrency?: CurrencyCode;
+  initialKind?: ExpenseKind;
+  prefillRepayment?: RepaymentPrefill;
   onSave: (payload: ExpenseSavePayload) => void;
   onDelete?: (expense: Expense) => void;
 }): void {
@@ -705,12 +726,29 @@ export function openExpenseEditorDialog(options: {
     foreignCurrency,
     exchangeRate,
     defaultCurrency,
+    initialKind,
+    prefillRepayment,
     onSave,
     onDelete
   } = options;
   if (members.length === 0) return;
 
-  const modal = createModal(existing ? '記録を編集' : '立て替えを記録');
+  let selectedKind: ExpenseKind = existing
+    ? isRepaymentExpense(existing)
+      ? 'repayment'
+      : 'expense'
+    : prefillRepayment
+      ? 'repayment'
+      : initialKind ?? 'expense';
+
+  const getModalTitle = () => {
+    if (selectedKind === 'repayment') {
+      return existing ? '事前精算を編集' : '事前精算を記録';
+    }
+    return existing ? '記録を編集' : '立て替えを記録';
+  };
+
+  const modal = createModal(getModalTitle());
 
   const foreignSpec = foreignCurrency ? getForeignCurrencySpec(foreignCurrency) : null;
   const effectiveRate =
@@ -729,7 +767,12 @@ export function openExpenseEditorDialog(options: {
   ) {
     selectedCurrency = foreignCurrency;
   } else if (!existing && foreignCurrency) {
-    selectedCurrency = defaultCurrency === 'JPY' ? 'JPY' : foreignCurrency;
+    // 精算タブの日本円残額から「一部精算」を開いたときは既定を日本円にしつつ NT$ へ切替可能
+    if (prefillRepayment) {
+      selectedCurrency = 'JPY';
+    } else {
+      selectedCurrency = defaultCurrency === 'JPY' ? 'JPY' : foreignCurrency;
+    }
   }
 
   const initialAmountValue = existing
@@ -737,6 +780,16 @@ export function openExpenseEditorDialog(options: {
       ? String(existing.originalAmount)
       : String(existing.amountYen)
     : '';
+
+  const remainingHintBanner =
+    prefillRepayment &&
+    typeof prefillRepayment.remainingAmountYen === 'number' &&
+    prefillRepayment.remainingAmountYen > 0
+      ? el('div', {
+          className: 'repayment-hint-banner tabular-nums',
+          text: `現在の精算残額: ${formatYen(prefillRepayment.remainingAmountYen)}（一部金額でも入力できます）`
+        })
+      : null;
 
   const amountLabel = el('label', { className: 'field-label' });
   const amountPrefix = el('span', { className: 'amount-prefix' });
@@ -756,7 +809,10 @@ export function openExpenseEditorDialog(options: {
 
   const updateAmountFieldUI = () => {
     if (foreignSpec && selectedCurrency === foreignSpec.code && effectiveRate !== undefined) {
-      amountLabel.textContent = `金額（${foreignSpec.name}）`;
+      amountLabel.textContent =
+        selectedKind === 'repayment'
+          ? `送金額（${foreignSpec.name}）`
+          : `金額（${foreignSpec.name}）`;
       amountPrefix.textContent = foreignSpec.symbol;
       amountWrap.classList.add('has-wide-prefix');
       amountInput.setAttribute('inputmode', 'decimal');
@@ -774,7 +830,7 @@ export function openExpenseEditorDialog(options: {
       }
       conversionPreview.style.display = 'block';
     } else {
-      amountLabel.textContent = '金額（円）';
+      amountLabel.textContent = selectedKind === 'repayment' ? '送金額（円）' : '金額（円）';
       amountPrefix.textContent = '¥';
       amountWrap.classList.remove('has-wide-prefix');
       amountInput.setAttribute('inputmode', 'numeric');
@@ -834,45 +890,78 @@ export function openExpenseEditorDialog(options: {
     );
   };
 
-  updateAmountFieldUI();
-  if (foreignSpec) {
-    renderCurrencyToggle();
-  }
-
+  const titleLabel = el('label', { className: 'field-label', text: '内容' });
   const titleInput = el('input', {
     className: 'input',
     attrs: {
       type: 'text',
-      placeholder: '例: 夕食、タクシー代（未入力で「立て替え」）',
       value: existing?.title ?? '',
       maxlength: '50'
     }
   });
-
   const quickChipGroup = el('div', { className: 'chip-group' });
-  for (const label of QUICK_TITLES) {
-    quickChipGroup.appendChild(
-      el('button', {
-        className: 'chip',
-        text: label,
-        attrs: { type: 'button' },
-        onClick: () => {
-          titleInput.value = label;
-        }
-      })
-    );
-  }
 
+  const renderQuickTitleChips = () => {
+    const labels = selectedKind === 'repayment' ? QUICK_REPAYMENT_TITLES : QUICK_TITLES;
+    titleLabel.textContent = selectedKind === 'repayment' ? '内容（任意）' : '内容';
+    titleInput.placeholder =
+      selectedKind === 'repayment'
+        ? '例: 航空券先払い、PayPay送金（未入力で「事前精算」）'
+        : '例: 夕食、タクシー代（未入力で「立て替え」）';
+
+    quickChipGroup.replaceChildren();
+    for (const label of labels) {
+      quickChipGroup.appendChild(
+        el('button', {
+          className: 'chip',
+          text: label,
+          attrs: { type: 'button' },
+          onClick: () => {
+            titleInput.value = label;
+          }
+        })
+      );
+    }
+  };
+
+  // 通常立て替え用状態
   let selectedPayerId =
-    existing?.payerId ??
-    (defaultPayerId && members.some((m) => m.id === defaultPayerId)
-      ? defaultPayerId
-      : members[0].id);
+    existing && !isRepaymentExpense(existing)
+      ? existing.payerId
+      : defaultPayerId && members.some((m) => m.id === defaultPayerId)
+        ? defaultPayerId
+        : members[0].id;
 
   const selectedParticipantIds = new Set<string>(
-    existing ? existing.participantIds : members.map((m) => m.id)
+    existing && !isRepaymentExpense(existing)
+      ? existing.participantIds
+      : members.map((m) => m.id)
   );
 
+  // 事前精算用状態（送金した人 → 受け取った人）
+  let selectedFromId =
+    existing && isRepaymentExpense(existing) && members.some((m) => m.id === existing.payerId)
+      ? existing.payerId
+      : prefillRepayment && members.some((m) => m.id === prefillRepayment.fromId)
+        ? prefillRepayment.fromId
+        : selectedPayerId;
+
+  const existingRecipientId =
+    existing && isRepaymentExpense(existing)
+      ? existing.participantIds.find(
+          (id) => members.some((m) => m.id === id) && id !== selectedFromId
+        )
+      : undefined;
+
+  let selectedToId =
+    existingRecipientId ??
+    (prefillRepayment &&
+    members.some((m) => m.id === prefillRepayment.toId) &&
+    prefillRepayment.toId !== selectedFromId
+      ? prefillRepayment.toId
+      : members.find((m) => m.id !== selectedFromId)?.id ?? members[0].id);
+
+  // 通常立て替え UI
   const payerChipGroup = el('div', { className: 'chip-group' });
   const renderPayerChips = () => {
     payerChipGroup.replaceChildren();
@@ -934,32 +1023,52 @@ export function openExpenseEditorDialog(options: {
     renderParticipantChips();
   });
 
-  const memoInput = el('input', {
-    className: 'input',
-    attrs: {
-      type: 'text',
-      placeholder: '任意メモ（例: 割り勘対象外あり）',
-      value: existing?.memo ?? '',
-      maxlength: '100'
+  // 事前精算 UI（送金元・受取先）
+  const fromChipGroup = el('div', { className: 'chip-group' });
+  const toChipGroup = el('div', { className: 'chip-group' });
+  const repaymentPartyError = el('div', { className: 'field-error' });
+
+  const renderRepaymentPartyChips = () => {
+    fromChipGroup.replaceChildren();
+    toChipGroup.replaceChildren();
+
+    for (const member of members) {
+      fromChipGroup.appendChild(
+        el('button', {
+          className: member.id === selectedFromId ? 'chip active' : 'chip',
+          text: member.name,
+          attrs: { type: 'button' },
+          onClick: () => {
+            if (member.id === selectedToId) {
+              // 同じ人を選んだ場合は送金元と受取先を自然に入れ替える
+              selectedToId = selectedFromId;
+            }
+            selectedFromId = member.id;
+            repaymentPartyError.textContent = '';
+            renderRepaymentPartyChips();
+          }
+        })
+      );
+
+      toChipGroup.appendChild(
+        el('button', {
+          className: member.id === selectedToId ? 'chip active' : 'chip',
+          text: member.name,
+          attrs: { type: 'button' },
+          onClick: () => {
+            if (member.id === selectedFromId) {
+              selectedFromId = selectedToId;
+            }
+            selectedToId = member.id;
+            repaymentPartyError.textContent = '';
+            renderRepaymentPartyChips();
+          }
+        })
+      );
     }
-  });
+  };
 
-  renderPayerChips();
-  renderParticipantChips();
-
-  modal.body.append(
-    el('div', { className: 'field' }, [
-      amountLabel,
-      foreignSpec ? currencyToggleWrap : null,
-      amountWrap,
-      conversionPreview,
-      amountError
-    ]),
-    el('div', { className: 'field' }, [
-      el('label', { className: 'field-label', text: '内容' }),
-      titleInput,
-      quickChipGroup
-    ]),
+  const expensePartiesSection = el('div', { className: 'field-group-stack' }, [
     el('div', { className: 'field' }, [
       el('label', { className: 'field-label', text: '立て替えた人' }),
       payerChipGroup
@@ -971,6 +1080,111 @@ export function openExpenseEditorDialog(options: {
       ]),
       participantChipGroup,
       participantError
+    ])
+  ]);
+
+  const repaymentPartiesSection = el('div', { className: 'field-group-stack' }, [
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '送金した人（支払）' }),
+      fromChipGroup
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '受け取った人（受取）' }),
+      toChipGroup,
+      repaymentPartyError
+    ]),
+    el('div', {
+      className: 'field-hint',
+      text: '※ 事前精算は総費用（立て替え合計）には含めず、精算残額から差し引かれます'
+    })
+  ]);
+
+  // 種別トグル（立て替え / 事前精算）
+  const kindToggleWrap = el('div', {
+    className: 'segmented-control',
+    attrs: { role: 'radiogroup', 'aria-label': '記録の種別' }
+  });
+
+  const syncKindUI = () => {
+    modal.setTitle(getModalTitle());
+    kindToggleWrap.replaceChildren(
+      el('button', {
+        className: selectedKind === 'expense' ? 'segment-btn active' : 'segment-btn',
+        text: '立て替え',
+        attrs: {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(selectedKind === 'expense')
+        },
+        onClick: () => {
+          if (selectedKind === 'expense') return;
+          selectedKind = 'expense';
+          syncKindUI();
+        }
+      }),
+      el('button', {
+        className: selectedKind === 'repayment' ? 'segment-btn active' : 'segment-btn',
+        text: '事前精算（送金）',
+        attrs: {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(selectedKind === 'repayment')
+        },
+        onClick: () => {
+          if (selectedKind === 'repayment') return;
+          selectedKind = 'repayment';
+          syncKindUI();
+        }
+      })
+    );
+
+    if (remainingHintBanner) {
+      remainingHintBanner.style.display = selectedKind === 'repayment' ? 'block' : 'none';
+    }
+    expensePartiesSection.style.display = selectedKind === 'expense' ? 'flex' : 'none';
+    repaymentPartiesSection.style.display = selectedKind === 'repayment' ? 'flex' : 'none';
+    updateAmountFieldUI();
+    renderQuickTitleChips();
+  };
+
+  const memoInput = el('input', {
+    className: 'input',
+    attrs: {
+      type: 'text',
+      placeholder: '任意メモ（例: 割り勘対象外あり）',
+      value: existing?.memo ?? '',
+      maxlength: '100'
+    }
+  });
+
+  if (foreignSpec) {
+    renderCurrencyToggle();
+  }
+  renderPayerChips();
+  renderParticipantChips();
+  renderRepaymentPartyChips();
+  syncKindUI();
+
+  if (members.length >= 2) {
+    modal.body.appendChild(kindToggleWrap);
+  }
+  if (remainingHintBanner) {
+    modal.body.appendChild(remainingHintBanner);
+  }
+  modal.body.append(
+    el('div', { className: 'field' }, [
+      amountLabel,
+      foreignSpec ? currencyToggleWrap : null,
+      amountWrap,
+      conversionPreview,
+      amountError
+    ]),
+    expensePartiesSection,
+    repaymentPartiesSection,
+    el('div', { className: 'field' }, [
+      titleLabel,
+      titleInput,
+      quickChipGroup
     ]),
     el('div', { className: 'field' }, [
       el('label', { className: 'field-label', text: 'メモ（任意）' }),
@@ -986,7 +1200,9 @@ export function openExpenseEditorDialog(options: {
         attrs: { type: 'button' },
         onClick: () => {
           openConfirmDialog({
-            title: '記録を削除しますか？',
+            title: isRepaymentExpense(existing)
+              ? '事前精算を削除しますか？'
+              : '記録を削除しますか？',
             message: `「${existing.title}」を削除します。`,
             confirmLabel: '削除',
             danger: true,
@@ -1038,6 +1254,29 @@ export function openExpenseEditorDialog(options: {
         }
         amountError.textContent = '';
 
+        const memo = memoInput.value.trim();
+
+        if (selectedKind === 'repayment') {
+          if (!selectedFromId || !selectedToId || selectedFromId === selectedToId) {
+            repaymentPartyError.textContent = '送金した人と受け取った人は別のメンバーを選んでください';
+            showToast('送金元と受取先は別のメンバーを選んでください');
+            return;
+          }
+          const title = titleInput.value.trim() || '事前精算';
+          modal.close();
+          onSave({
+            kind: 'repayment',
+            title,
+            amountYen,
+            currency,
+            originalAmount,
+            payerId: selectedFromId,
+            participantIds: [selectedToId],
+            memo
+          });
+          return;
+        }
+
         const participants = members
           .map((m) => m.id)
           .filter((id) => selectedParticipantIds.has(id));
@@ -1048,10 +1287,10 @@ export function openExpenseEditorDialog(options: {
         }
 
         const title = titleInput.value.trim() || '立て替え';
-        const memo = memoInput.value.trim();
 
         modal.close();
         onSave({
+          kind: 'expense',
           title,
           amountYen,
           currency,
@@ -1382,6 +1621,10 @@ export function openHelpDialog(): void {
   ];
 
   const tips: Array<{ title: string; desc: string }> = [
+    {
+      title: '事前部分精算（先払い・一部返済）',
+      desc: '精算前にメンバー間で一部金額を先に渡したときは「事前精算」として記録できます。総費用には含めず、精算残額から自動で差し引かれます。'
+    },
     {
       title: '外貨入力（台湾ドル NT$）＆レート変更',
       desc: 'セッション設定で台湾ドル併用を選ぶと、NT$ と日本円を混在して記録できます。為替レートは後から変更でき、記録済みの NT$ も自動で一括再計算されます。'

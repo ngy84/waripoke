@@ -2,9 +2,11 @@ import {
   getEffectiveExchangeRate,
   getForeignCurrencySpec,
   isForeignCurrencyCode,
+  isRepaymentExpense,
   normalizeExchangeRate,
   normalizeForeignAmount,
   type Expense,
+  type ExpenseKind,
   type ForeignCurrencyCode,
   type Member,
   roundingUnitFromStep,
@@ -31,6 +33,7 @@ export interface PersistedSession {
   members?: Array<{ id?: unknown; name?: unknown }>;
   expenses?: Array<{
     id?: unknown;
+    kind?: unknown;
     title?: unknown;
     amountYen?: unknown;
     currency?: unknown;
@@ -68,6 +71,9 @@ export function serializeSession(s: SplitSession): PersistedSession {
         memo: e.memo,
         createdAt: e.createdAt
       };
+      if (isRepaymentExpense(e)) {
+        base.kind = 'repayment' satisfies ExpenseKind;
+      }
       if (
         isForeignCurrencyCode(e.currency) &&
         typeof e.originalAmount === 'number' &&
@@ -133,6 +139,9 @@ export function parseSession(raw: unknown): SplitSession | null {
             memo: typeof e.memo === 'string' ? e.memo : '',
             createdAt: typeof e.createdAt === 'number' ? e.createdAt : now
           };
+          if (e.kind === 'repayment') {
+            parsedExpense.kind = 'repayment';
+          }
           if (
             isForeignCurrencyCode(e.currency) &&
             typeof e.originalAmount === 'number' &&
