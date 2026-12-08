@@ -483,6 +483,10 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
       [
         el('div', { className: 'session-card-top' }, [
           el('h2', { className: 'session-card-title', text: session.title }),
+          menuBtn
+        ]),
+        el('div', { className: 'session-card-badges' }, [
+          el('span', { className: `status-badge ${badgeKind}`, text: badgeText }),
           foreignSpec && effectiveRate !== undefined
             ? el(
                 'span',
@@ -500,9 +504,7 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
                 createIcon('link', 11),
                 '共有中'
               ])
-            : null,
-          el('span', { className: `status-badge ${badgeKind}`, text: badgeText }),
-          menuBtn
+            : null
         ]),
         el('div', { className: 'session-card-members' }, [
           createIcon('users', 14),
