@@ -1,5 +1,11 @@
 import {
+  getEffectiveExchangeRate,
+  getForeignCurrencySpec,
+  isForeignCurrencyCode,
+  normalizeExchangeRate,
+  normalizeForeignAmount,
   type Expense,
+  type ForeignCurrencyCode,
   type Member,
   roundingUnitFromStep,
   type SplitSession
@@ -20,11 +26,15 @@ export interface PersistedSession {
   createdAt?: number;
   updatedAt?: number;
   sharedId?: string;
+  foreignCurrency?: ForeignCurrencyCode | null;
+  exchangeRate?: number | null;
   members?: Array<{ id?: unknown; name?: unknown }>;
   expenses?: Array<{
     id?: unknown;
     title?: unknown;
     amountYen?: unknown;
+    currency?: unknown;
+    originalAmount?: unknown;
     payerId?: unknown;
     participantIds?: unknown;
     memo?: unknown;
@@ -48,19 +58,38 @@ export function serializeSession(s: SplitSession): PersistedSession {
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     members: s.members.map((m) => ({ id: m.id, name: m.name })),
-    expenses: s.expenses.map((e) => ({
-      id: e.id,
-      title: e.title,
-      amountYen: Math.trunc(e.amountYen),
-      payerId: e.payerId,
-      participantIds: [...e.participantIds],
-      memo: e.memo,
-      createdAt: e.createdAt
-    })),
+    expenses: s.expenses.map((e) => {
+      const base: NonNullable<PersistedSession['expenses']>[number] = {
+        id: e.id,
+        title: e.title,
+        amountYen: Math.trunc(e.amountYen),
+        payerId: e.payerId,
+        participantIds: [...e.participantIds],
+        memo: e.memo,
+        createdAt: e.createdAt
+      };
+      if (
+        isForeignCurrencyCode(e.currency) &&
+        typeof e.originalAmount === 'number' &&
+        Number.isFinite(e.originalAmount) &&
+        e.originalAmount > 0
+      ) {
+        base.currency = e.currency;
+        base.originalAmount = normalizeForeignAmount(e.originalAmount);
+      }
+      return base;
+    }),
     settledTransferKeys: [...s.settledTransferKeys]
   };
   if (typeof s.sharedId === 'string' && s.sharedId.length > 0) {
     persisted.sharedId = s.sharedId;
+  }
+  if (s.foreignCurrency) {
+    const rate = getEffectiveExchangeRate(s);
+    persisted.foreignCurrency = s.foreignCurrency;
+    if (rate !== undefined) {
+      persisted.exchangeRate = normalizeExchangeRate(rate);
+    }
   }
   return persisted;
 }
@@ -92,17 +121,29 @@ export function parseSession(raw: unknown): SplitSession | null {
             Number.isFinite(e.amountYen) &&
             typeof e.payerId === 'string'
         )
-        .map((e) => ({
-          id: e.id,
-          title: e.title,
-          amountYen: Math.trunc(e.amountYen),
-          payerId: e.payerId,
-          participantIds: Array.isArray(e.participantIds)
-            ? e.participantIds.filter((p): p is string => typeof p === 'string')
-            : [],
-          memo: typeof e.memo === 'string' ? e.memo : '',
-          createdAt: typeof e.createdAt === 'number' ? e.createdAt : now
-        }))
+        .map((e) => {
+          const parsedExpense: Expense = {
+            id: e.id,
+            title: e.title,
+            amountYen: Math.trunc(e.amountYen),
+            payerId: e.payerId,
+            participantIds: Array.isArray(e.participantIds)
+              ? e.participantIds.filter((p): p is string => typeof p === 'string')
+              : [],
+            memo: typeof e.memo === 'string' ? e.memo : '',
+            createdAt: typeof e.createdAt === 'number' ? e.createdAt : now
+          };
+          if (
+            isForeignCurrencyCode(e.currency) &&
+            typeof e.originalAmount === 'number' &&
+            Number.isFinite(e.originalAmount) &&
+            e.originalAmount > 0
+          ) {
+            parsedExpense.currency = e.currency;
+            parsedExpense.originalAmount = normalizeForeignAmount(e.originalAmount);
+          }
+          return parsedExpense;
+        })
     : [];
 
   const settledTransferKeys = Array.isArray(obj.settledTransferKeys)
@@ -124,6 +165,14 @@ export function parseSession(raw: unknown): SplitSession | null {
   };
   if (typeof obj.sharedId === 'string' && obj.sharedId.length > 0) {
     result.sharedId = obj.sharedId;
+  }
+  if (isForeignCurrencyCode(obj.foreignCurrency)) {
+    result.foreignCurrency = obj.foreignCurrency;
+    const rawRate = obj.exchangeRate;
+    result.exchangeRate =
+      typeof rawRate === 'number' && Number.isFinite(rawRate) && rawRate > 0
+        ? normalizeExchangeRate(rawRate)
+        : getForeignCurrencySpec(obj.foreignCurrency).defaultRateToJpy;
   }
   return result;
 }

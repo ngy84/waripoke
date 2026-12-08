@@ -24,7 +24,8 @@ export type IconName =
   | 'refresh'
   | 'user'
   | 'helpCircle'
-  | 'link';
+  | 'link'
+  | 'globe';
 
 interface PathSpec {
   tag: 'path' | 'circle' | 'rect' | 'line' | 'polyline';
@@ -230,6 +231,18 @@ const ICON_SPECS: Record<IconName, { viewBox?: string; shapes: PathSpec[] }> = {
       {
         tag: 'path',
         attrs: { d: 'M14 11a5 5 0 0 0-7.07 0l-2.12 2.12a5 5 0 0 0 7.07 7.07l1.4-1.4' }
+      }
+    ]
+  },
+  globe: {
+    shapes: [
+      { tag: 'circle', attrs: { cx: '12', cy: '12', r: '9' } },
+      { tag: 'line', attrs: { x1: '3', y1: '12', x2: '21', y2: '12' } },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M12 3a14.5 14.5 0 0 1 3.6 9A14.5 14.5 0 0 1 12 21a14.5 14.5 0 0 1-3.6-9A14.5 14.5 0 0 1 12 3Z'
+        }
       }
     ]
   }

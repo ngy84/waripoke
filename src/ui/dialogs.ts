@@ -6,8 +6,23 @@ import {
   publishSessionAsShared
 } from '../data/sharedSessionService';
 import {
+  formatExchangeRate,
+  formatForeignAmount,
+  formatRateLabel,
+  formatYen
+} from '../logic/settlementCalculator';
+import {
+  convertForeignToYen,
+  FOREIGN_CURRENCIES,
   generateId,
+  getEffectiveExchangeRate,
+  getForeignCurrencySpec,
+  isForeignExpense,
+  normalizeExchangeRate,
+  normalizeForeignAmount,
+  type CurrencyCode,
   type Expense,
+  type ForeignCurrencyCode,
   type Member,
   ROUNDING_OPTIONS,
   type RoundingUnit,
@@ -208,9 +223,130 @@ export function openRoundingPickerDialog(options: {
   );
 }
 
+export interface SessionEditorResult {
+  title: string;
+  members: Member[];
+  roundingUnit: RoundingUnit;
+  foreignCurrency?: ForeignCurrencyCode;
+  exchangeRate?: number;
+}
+
+export interface ExpenseSavePayload {
+  title: string;
+  amountYen: number;
+  currency?: CurrencyCode;
+  originalAmount?: number;
+  payerId: string;
+  participantIds: string[];
+  memo: string;
+}
+
+export function openExchangeRateDialog(options: {
+  foreignCurrency: ForeignCurrencyCode;
+  currentRate: number;
+  foreignExpenseCount: number;
+  onSave: (newRate: number) => void;
+}): void {
+  const { foreignCurrency, currentRate, foreignExpenseCount, onSave } = options;
+  const spec = getForeignCurrencySpec(foreignCurrency);
+  const modal = createModal(`為替レート設定（${spec.name}）`);
+
+  const rateInput = el('input', {
+    className: 'input rate-input tabular-nums',
+    attrs: {
+      type: 'number',
+      inputmode: 'decimal',
+      min: '0.0001',
+      step: 'any',
+      placeholder: String(spec.defaultRateToJpy),
+      value: String(currentRate)
+    }
+  });
+  const rateError = el('div', { className: 'field-error' });
+  const ratePreview = el('div', { className: 'rate-preview tabular-nums' });
+
+  const updatePreview = () => {
+    const parsed = Number.parseFloat(rateInput.value.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      ratePreview.textContent = `目安: 1 ${spec.symbol} = ${formatExchangeRate(spec.defaultRateToJpy)}円`;
+      return;
+    }
+    const normalized = normalizeExchangeRate(parsed);
+    const sample100 = convertForeignToYen(100, normalized);
+    const sample1000 = convertForeignToYen(1000, normalized);
+    ratePreview.textContent = `換算例: ${formatForeignAmount(100, foreignCurrency)} = ${formatYen(sample100)} / ${formatForeignAmount(1000, foreignCurrency)} = ${formatYen(sample1000)}`;
+  };
+
+  rateInput.addEventListener('input', () => {
+    rateError.textContent = '';
+    updatePreview();
+  });
+  updatePreview();
+
+  const submit = () => {
+    const parsed = Number.parseFloat(rateInput.value.trim());
+    const normalized = normalizeExchangeRate(parsed);
+    if (!Number.isFinite(parsed) || normalized <= 0) {
+      rateError.textContent = '0より大きい為替レートを入力してください';
+      rateInput.focus();
+      return;
+    }
+    modal.close();
+    onSave(normalized);
+  };
+
+  rateInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submit();
+    }
+  });
+
+  modal.body.append(
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: `${spec.name}（${spec.symbol}）の換算レート` }),
+      el('div', { className: 'rate-input-row' }, [
+        el('span', { className: 'rate-unit-text', text: `1 ${spec.symbol} =` }),
+        rateInput,
+        el('span', { className: 'rate-unit-text', text: '円' })
+      ]),
+      ratePreview,
+      rateError
+    ]),
+    el('p', {
+      className: 'field-hint',
+      attrs: { style: 'margin:0;' },
+      text:
+        foreignExpenseCount > 0
+          ? `保存すると、記録済みの${spec.name}（${foreignExpenseCount}件）も新しいレートで一括再計算されます。`
+          : '外貨で記録した金額はこのレートで日本円に換算して精算されます。'
+    })
+  );
+
+  modal.footer.append(
+    el('button', {
+      className: 'btn btn-text btn-md',
+      text: 'キャンセル',
+      attrs: { type: 'button' },
+      onClick: () => modal.close()
+    }),
+    el('button', {
+      className: 'btn btn-primary btn-md',
+      text: '保存',
+      attrs: { type: 'button' },
+      onClick: submit
+    })
+  );
+
+  window.setTimeout(() => {
+    rateInput.focus();
+    rateInput.select();
+  }, 0);
+}
+
 export function openSessionEditorDialog(options: {
   existing?: SplitSession;
-  onSave: (title: string, members: Member[], roundingUnit: RoundingUnit) => void;
+  onSave: (result: SessionEditorResult) => void;
 }): void {
   const { existing, onSave } = options;
   const modal = createModal(
@@ -223,14 +359,26 @@ export function openSessionEditorDialog(options: {
       ? existing.expenses.flatMap((e) => [e.payerId, ...e.participantIds])
       : []
   );
+  const existingForeignExpenseCurrencies = new Set<ForeignCurrencyCode>(
+    existing
+      ? existing.expenses
+          .filter((e) => isForeignExpense(e))
+          .map((e) => e.currency as ForeignCurrencyCode)
+      : []
+  );
   let roundingUnit: RoundingUnit = existing ? existing.roundingUnit : 1;
+  let selectedForeignCurrency: ForeignCurrencyCode | undefined = existing?.foreignCurrency;
+  const initialRate = existing?.foreignCurrency
+    ? getEffectiveExchangeRate(existing) ??
+      getForeignCurrencySpec(existing.foreignCurrency).defaultRateToJpy
+    : FOREIGN_CURRENCIES[0].defaultRateToJpy;
 
   // セッション名
   const titleInput = el('input', {
     className: 'input',
     attrs: {
       type: 'text',
-      placeholder: '例: 京都旅行、金曜の飲み会',
+      placeholder: '例: 台湾旅行、京都旅行、金曜の飲み会',
       value: existing?.title ?? '',
       maxlength: '50'
     }
@@ -325,6 +473,113 @@ export function openSessionEditorDialog(options: {
     onClick: addPendingMembersFromInput
   });
 
+  // 通貨・為替レート設定
+  const currencyChipGroup = el('div', { className: 'chip-group' });
+  const rateSection = el('div', { className: 'rate-config-box' });
+  const rateUnitPrefix = el('span', { className: 'rate-unit-text' });
+  const rateInput = el('input', {
+    className: 'input rate-input tabular-nums',
+    attrs: {
+      type: 'number',
+      inputmode: 'decimal',
+      min: '0.0001',
+      step: 'any',
+      value: String(initialRate)
+    }
+  });
+  const ratePreview = el('div', { className: 'rate-preview tabular-nums' });
+  const rateHint = el('div', { className: 'field-hint' });
+  const rateError = el('div', { className: 'field-error' });
+
+  const updateRatePreview = () => {
+    if (!selectedForeignCurrency) return;
+    const spec = getForeignCurrencySpec(selectedForeignCurrency);
+    rateUnitPrefix.textContent = `1 ${spec.symbol} =`;
+    rateInput.placeholder = String(spec.defaultRateToJpy);
+    const parsed = Number.parseFloat(rateInput.value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const normalized = normalizeExchangeRate(parsed);
+      const sample100 = convertForeignToYen(100, normalized);
+      ratePreview.textContent = `換算例: ${formatForeignAmount(100, selectedForeignCurrency)} = ${formatYen(sample100)}`;
+    } else {
+      ratePreview.textContent = `目安: ${formatRateLabel(selectedForeignCurrency, spec.defaultRateToJpy)}`;
+    }
+    rateHint.textContent =
+      existingForeignExpenseCurrencies.size > 0
+        ? `レートを変更すると、記録済みの${spec.name}も新しいレートで再計算されます`
+        : `${spec.symbol}と¥を混在して入力でき、精算は日本円に換算します`;
+  };
+
+  rateInput.addEventListener('input', () => {
+    rateError.textContent = '';
+    updateRatePreview();
+  });
+
+  rateSection.append(
+    el('label', { className: 'field-label', text: '為替レート（日本円換算）' }),
+    el('div', { className: 'rate-input-row' }, [
+      rateUnitPrefix,
+      rateInput,
+      el('span', { className: 'rate-unit-text', text: '円' })
+    ]),
+    ratePreview,
+    rateHint,
+    rateError
+  );
+
+  const renderCurrencyControls = () => {
+    currencyChipGroup.replaceChildren();
+    currencyChipGroup.appendChild(
+      el('button', {
+        className: !selectedForeignCurrency ? 'chip active' : 'chip',
+        text: '日本円のみ (¥)',
+        attrs: { type: 'button' },
+        onClick: () => {
+          if (existingForeignExpenseCurrencies.size > 0) {
+            showToast('外貨の立て替え記録があるため、日本円のみには変更できません');
+            return;
+          }
+          selectedForeignCurrency = undefined;
+          rateError.textContent = '';
+          renderCurrencyControls();
+        }
+      })
+    );
+
+    for (const spec of FOREIGN_CURRENCIES) {
+      currencyChipGroup.appendChild(
+        el('button', {
+          className: selectedForeignCurrency === spec.code ? 'chip active' : 'chip',
+          text: `${spec.name}併用 (${spec.symbol} / ¥)`,
+          attrs: { type: 'button' },
+          onClick: () => {
+            if (
+              existingForeignExpenseCurrencies.size > 0 &&
+              !existingForeignExpenseCurrencies.has(spec.code)
+            ) {
+              showToast('既存の外貨記録と異なる通貨には変更できません');
+              return;
+            }
+            const changed = selectedForeignCurrency !== spec.code;
+            selectedForeignCurrency = spec.code;
+            if (changed && (!existing || existing.foreignCurrency !== spec.code)) {
+              rateInput.value = String(spec.defaultRateToJpy);
+            }
+            rateError.textContent = '';
+            renderCurrencyControls();
+          }
+        })
+      );
+    }
+
+    if (selectedForeignCurrency) {
+      rateSection.style.display = 'flex';
+      updateRatePreview();
+    } else {
+      rateSection.style.display = 'none';
+    }
+  };
+
   // 端数丸めチップ
   const roundingChipGroup = el('div', { className: 'chip-group' });
   const renderRoundingChips = () => {
@@ -345,6 +600,7 @@ export function openSessionEditorDialog(options: {
   };
 
   renderMemberChips();
+  renderCurrencyControls();
   renderRoundingChips();
 
   modal.body.append(
@@ -364,7 +620,12 @@ export function openSessionEditorDialog(options: {
       membersError
     ]),
     el('div', { className: 'field' }, [
-      el('label', { className: 'field-label', text: '端数の丸め単位' }),
+      el('label', { className: 'field-label', text: '通貨設定' }),
+      currencyChipGroup,
+      rateSection
+    ]),
+    el('div', { className: 'field' }, [
+      el('label', { className: 'field-label', text: '端数の丸め単位（日本円）' }),
       roundingChipGroup
     ])
   );
@@ -398,8 +659,26 @@ export function openSessionEditorDialog(options: {
           return;
         }
 
+        let exchangeRate: number | undefined;
+        if (selectedForeignCurrency) {
+          const parsedRate = Number.parseFloat(rateInput.value.trim());
+          const normalized = normalizeExchangeRate(parsedRate);
+          if (!Number.isFinite(parsedRate) || normalized <= 0) {
+            rateError.textContent = '0より大きい為替レートを入力してください';
+            rateInput.focus();
+            return;
+          }
+          exchangeRate = normalized;
+        }
+
         modal.close();
-        onSave(title, members, roundingUnit);
+        onSave({
+          title,
+          members,
+          roundingUnit,
+          foreignCurrency: selectedForeignCurrency,
+          exchangeRate
+        });
       }
     })
   );
@@ -413,32 +692,152 @@ export function openExpenseEditorDialog(options: {
   members: Member[];
   existing?: Expense;
   defaultPayerId?: string;
-  onSave: (
-    title: string,
-    amountYen: number,
-    payerId: string,
-    participantIds: string[],
-    memo: string
-  ) => void;
+  foreignCurrency?: ForeignCurrencyCode;
+  exchangeRate?: number;
+  defaultCurrency?: CurrencyCode;
+  onSave: (payload: ExpenseSavePayload) => void;
   onDelete?: (expense: Expense) => void;
 }): void {
-  const { members, existing, defaultPayerId, onSave, onDelete } = options;
+  const {
+    members,
+    existing,
+    defaultPayerId,
+    foreignCurrency,
+    exchangeRate,
+    defaultCurrency,
+    onSave,
+    onDelete
+  } = options;
   if (members.length === 0) return;
 
   const modal = createModal(existing ? '記録を編集' : '立て替えを記録');
 
+  const foreignSpec = foreignCurrency ? getForeignCurrencySpec(foreignCurrency) : null;
+  const effectiveRate =
+    foreignSpec !== null
+      ? typeof exchangeRate === 'number' && Number.isFinite(exchangeRate) && exchangeRate > 0
+        ? exchangeRate
+        : foreignSpec.defaultRateToJpy
+      : undefined;
+
+  let selectedCurrency: CurrencyCode = 'JPY';
+  if (
+    foreignCurrency &&
+    existing &&
+    isForeignExpense(existing) &&
+    existing.currency === foreignCurrency
+  ) {
+    selectedCurrency = foreignCurrency;
+  } else if (!existing && foreignCurrency) {
+    selectedCurrency = defaultCurrency === 'JPY' ? 'JPY' : foreignCurrency;
+  }
+
+  const initialAmountValue = existing
+    ? selectedCurrency !== 'JPY' && typeof existing.originalAmount === 'number'
+      ? String(existing.originalAmount)
+      : String(existing.amountYen)
+    : '';
+
+  const amountLabel = el('label', { className: 'field-label' });
+  const amountPrefix = el('span', { className: 'amount-prefix' });
   const amountInput = el('input', {
     className: 'input input-amount',
     attrs: {
       type: 'number',
-      inputmode: 'numeric',
-      min: '1',
-      step: '1',
-      placeholder: '3000',
-      value: existing ? String(existing.amountYen) : ''
+      value: initialAmountValue
     }
   });
+  const amountWrap = el('div', { className: 'amount-input-wrap' }, [
+    amountPrefix,
+    amountInput
+  ]);
+  const conversionPreview = el('div', { className: 'amount-conversion-preview tabular-nums' });
   const amountError = el('div', { className: 'field-error' });
+
+  const updateAmountFieldUI = () => {
+    if (foreignSpec && selectedCurrency === foreignSpec.code && effectiveRate !== undefined) {
+      amountLabel.textContent = `金額（${foreignSpec.name}）`;
+      amountPrefix.textContent = foreignSpec.symbol;
+      amountWrap.classList.add('has-wide-prefix');
+      amountInput.setAttribute('inputmode', 'decimal');
+      amountInput.setAttribute('min', '0.01');
+      amountInput.setAttribute('step', 'any');
+      amountInput.setAttribute('placeholder', foreignSpec.sampleAmount);
+
+      const parsed = Number.parseFloat(amountInput.value.trim());
+      const normalized = normalizeForeignAmount(parsed);
+      if (Number.isFinite(parsed) && normalized > 0) {
+        const yen = convertForeignToYen(normalized, effectiveRate);
+        conversionPreview.textContent = `日本円換算: 約 ${formatYen(yen)}（${formatRateLabel(foreignSpec.code, effectiveRate)}）`;
+      } else {
+        conversionPreview.textContent = `適用レート: ${formatRateLabel(foreignSpec.code, effectiveRate)}`;
+      }
+      conversionPreview.style.display = 'block';
+    } else {
+      amountLabel.textContent = '金額（円）';
+      amountPrefix.textContent = '¥';
+      amountWrap.classList.remove('has-wide-prefix');
+      amountInput.setAttribute('inputmode', 'numeric');
+      amountInput.setAttribute('min', '1');
+      amountInput.setAttribute('step', '1');
+      amountInput.setAttribute('placeholder', '3000');
+      conversionPreview.style.display = 'none';
+    }
+  };
+
+  amountInput.addEventListener('input', () => {
+    amountError.textContent = '';
+    updateAmountFieldUI();
+  });
+
+  const currencyToggleWrap = el('div', {
+    className: 'segmented-control expense-currency-toggle',
+    attrs: { role: 'radiogroup', 'aria-label': '入力通貨' }
+  });
+
+  const renderCurrencyToggle = () => {
+    if (!foreignSpec) return;
+    currencyToggleWrap.replaceChildren(
+      el('button', {
+        className:
+          selectedCurrency === foreignSpec.code ? 'segment-btn active' : 'segment-btn',
+        text: `${foreignSpec.name} (${foreignSpec.symbol})`,
+        attrs: {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(selectedCurrency === foreignSpec.code)
+        },
+        onClick: () => {
+          selectedCurrency = foreignSpec.code;
+          amountError.textContent = '';
+          renderCurrencyToggle();
+          updateAmountFieldUI();
+          amountInput.focus();
+        }
+      }),
+      el('button', {
+        className: selectedCurrency === 'JPY' ? 'segment-btn active' : 'segment-btn',
+        text: '日本円 (¥)',
+        attrs: {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(selectedCurrency === 'JPY')
+        },
+        onClick: () => {
+          selectedCurrency = 'JPY';
+          amountError.textContent = '';
+          renderCurrencyToggle();
+          updateAmountFieldUI();
+          amountInput.focus();
+        }
+      })
+    );
+  };
+
+  updateAmountFieldUI();
+  if (foreignSpec) {
+    renderCurrencyToggle();
+  }
 
   const titleInput = el('input', {
     className: 'input',
@@ -550,11 +949,10 @@ export function openExpenseEditorDialog(options: {
 
   modal.body.append(
     el('div', { className: 'field' }, [
-      el('label', { className: 'field-label', text: '金額（円）' }),
-      el('div', { className: 'amount-input-wrap' }, [
-        el('span', { className: 'amount-prefix', text: '¥' }),
-        amountInput
-      ]),
+      amountLabel,
+      foreignSpec ? currencyToggleWrap : null,
+      amountWrap,
+      conversionPreview,
       amountError
     ]),
     el('div', { className: 'field' }, [
@@ -614,11 +1012,29 @@ export function openExpenseEditorDialog(options: {
       text: existing ? '更新' : '記録する',
       attrs: { type: 'button' },
       onClick: () => {
-        const parsed = Number.parseInt(amountInput.value.trim(), 10);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
-          amountError.textContent = '1円以上の金額を入力してください';
-          amountInput.focus();
-          return;
+        let amountYen = 0;
+        let currency: CurrencyCode | undefined;
+        let originalAmount: number | undefined;
+
+        if (foreignSpec && selectedCurrency === foreignSpec.code && effectiveRate !== undefined) {
+          const parsedForeign = Number.parseFloat(amountInput.value.trim());
+          const normalizedForeign = normalizeForeignAmount(parsedForeign);
+          if (!Number.isFinite(parsedForeign) || normalizedForeign <= 0) {
+            amountError.textContent = `0より大きい金額（${foreignSpec.symbol}）を入力してください`;
+            amountInput.focus();
+            return;
+          }
+          currency = foreignSpec.code;
+          originalAmount = normalizedForeign;
+          amountYen = convertForeignToYen(normalizedForeign, effectiveRate);
+        } else {
+          const parsedYen = Number.parseInt(amountInput.value.trim(), 10);
+          if (!Number.isFinite(parsedYen) || parsedYen <= 0) {
+            amountError.textContent = '1円以上の金額を入力してください';
+            amountInput.focus();
+            return;
+          }
+          amountYen = parsedYen;
         }
         amountError.textContent = '';
 
@@ -635,7 +1051,15 @@ export function openExpenseEditorDialog(options: {
         const memo = memoInput.value.trim();
 
         modal.close();
-        onSave(title, parsed, selectedPayerId, participants, memo);
+        onSave({
+          title,
+          amountYen,
+          currency,
+          originalAmount,
+          payerId: selectedPayerId,
+          participantIds: participants,
+          memo
+        });
       }
     })
   );
@@ -958,6 +1382,10 @@ export function openHelpDialog(): void {
   ];
 
   const tips: Array<{ title: string; desc: string }> = [
+    {
+      title: '外貨入力（台湾ドル NT$）＆レート変更',
+      desc: 'セッション設定で台湾ドル併用を選ぶと、NT$ と日本円を混在して記録できます。為替レートは後から変更でき、記録済みの NT$ も自動で一括再計算されます。'
+    },
     {
       title: '端数の丸め単位（1円 / 10円 / 100円）',
       desc: '合計金額カード右上の「端数」ボタンから切替できます。丸めた場合は調整前の金額もあわせて確認できます。'

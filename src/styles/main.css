@@ -824,6 +824,20 @@ input:focus-visible {
   justify-self: end;
 }
 
+.detail-hero-pills {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.detail-hero-sub {
+  margin-top: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wp-hero-muted);
+}
+
 .detail-hero-label {
   font-size: 10px;
   font-weight: 700;
@@ -976,7 +990,7 @@ input:focus-visible {
 
 .expense-card-top {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
@@ -991,6 +1005,14 @@ input:focus-visible {
   white-space: nowrap;
 }
 
+.expense-amount-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
 .expense-amount {
   font-size: 17px;
   font-weight: 800;
@@ -998,6 +1020,13 @@ input:focus-visible {
   color: var(--wp-text-primary);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.expense-amount-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--wp-text-muted);
+  white-space: nowrap;
 }
 
 .expense-meta {
@@ -1474,6 +1503,68 @@ input:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.amount-input-wrap.has-wide-prefix .amount-prefix {
+  left: 13px;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.amount-input-wrap.has-wide-prefix .input-amount {
+  padding-left: 58px;
+}
+
+.expense-currency-toggle {
+  margin-bottom: 2px;
+}
+
+.amount-conversion-preview {
+  display: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wp-text-secondary);
+  background: var(--wp-surface);
+  border: 1px solid var(--wp-divider);
+  border-radius: var(--wp-radius-sm);
+  padding: 7px 11px;
+}
+
+.rate-config-box {
+  margin-top: 4px;
+  padding: 12px 13px;
+  border-radius: var(--wp-radius-sm);
+  background: var(--wp-surface);
+  border: 1px solid var(--wp-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rate-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rate-unit-text {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--wp-text-primary);
+  white-space: nowrap;
+}
+
+.rate-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.rate-preview {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wp-text-secondary);
+}
+
 .input-row {
   display: flex;
   gap: 8px;
@@ -1656,6 +1747,14 @@ input:focus-visible {
 
   .detail-hero-rounding {
     align-self: center;
+  }
+
+  .detail-hero-pills {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
   }
 }
 
@@ -2059,6 +2158,7 @@ input:focus-visible {
 }
 
 /* ===== 招待 URL 共同編集 UI ===== */
+.currency-badge,
 .shared-badge {
   display: inline-flex;
   align-items: center;

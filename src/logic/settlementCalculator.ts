@@ -1,5 +1,10 @@
 import {
+  type ForeignCurrencyCode,
+  getEffectiveExchangeRate,
+  getForeignCurrencySpec,
   getTransferKey,
+  isForeignCurrencyCode,
+  resolveExpenseAmountYen,
   type Member,
   type MemberBalance,
   type RoundingUnit,
@@ -15,6 +20,14 @@ interface MutableParty {
 }
 
 const yenFormatter = new Intl.NumberFormat('ja-JP');
+const foreignAmountFormatter = new Intl.NumberFormat('ja-JP', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2
+});
+const rateFormatter = new Intl.NumberFormat('ja-JP', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 4
+});
 
 export function calculateSettlement(session: SplitSession): SettlementSummary {
   const memberMap = new Map<string, Member>();
@@ -30,7 +43,7 @@ export function calculateSettlement(session: SplitSession): SettlementSummary {
   let totalExpense = 0;
 
   for (const expense of session.expenses) {
-    const amountYen = Math.trunc(expense.amountYen);
+    const amountYen = resolveExpenseAmountYen(expense, session);
     if (amountYen <= 0) continue;
     if (!memberMap.has(expense.payerId)) continue;
 
@@ -126,6 +139,26 @@ export function formatYen(amountYen: number): string {
   return `¥${yenFormatter.format(Math.trunc(amountYen))}`;
 }
 
+export function formatForeignAmount(
+  amount: number,
+  currencyCode: ForeignCurrencyCode
+): string {
+  const spec = getForeignCurrencySpec(currencyCode);
+  return `${spec.symbol}${foreignAmountFormatter.format(amount)}`;
+}
+
+export function formatExchangeRate(rate: number): string {
+  return rateFormatter.format(rate);
+}
+
+export function formatRateLabel(
+  currencyCode: ForeignCurrencyCode,
+  rate: number
+): string {
+  const spec = getForeignCurrencySpec(currencyCode);
+  return `1 ${spec.symbol} = ${formatExchangeRate(rate)}円`;
+}
+
 export function buildShareText(
   session: SplitSession,
   summary: SettlementSummary
@@ -139,6 +172,10 @@ export function buildShareText(
   lines.push(
     `立て替え合計: ${formatYen(summary.totalExpenseYen)}（${session.expenses.length}件）`
   );
+  const effectiveRate = getEffectiveExchangeRate(session);
+  if (session.foreignCurrency && effectiveRate !== undefined) {
+    lines.push(`為替レート: ${formatRateLabel(session.foreignCurrency, effectiveRate)}`);
+  }
   if (summary.roundingUnit !== 1) {
     lines.push(`端数丸め: ${roundingUnitLabel(summary.roundingUnit)}単位`);
   }
@@ -171,9 +208,20 @@ export function buildShareText(
     );
     for (const e of sortedExpenses) {
       const payer = memberMap.get(e.payerId)?.name ?? '不明';
-      lines.push(
-        `・${e.title}: ${formatYen(e.amountYen)}（${payer}が立替 / 対象${e.participantIds.length}人）`
-      );
+      const resolvedYen = resolveExpenseAmountYen(e, session);
+      if (
+        isForeignCurrencyCode(e.currency) &&
+        typeof e.originalAmount === 'number' &&
+        e.originalAmount > 0
+      ) {
+        lines.push(
+          `・${e.title}: ${formatForeignAmount(e.originalAmount, e.currency)}（${formatYen(resolvedYen)} / ${payer}が立替 / 対象${e.participantIds.length}人）`
+        );
+      } else {
+        lines.push(
+          `・${e.title}: ${formatYen(resolvedYen)}（${payer}が立替 / 対象${e.participantIds.length}人）`
+        );
+      }
     }
   }
 

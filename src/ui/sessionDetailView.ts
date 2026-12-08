@@ -9,16 +9,26 @@ import {
 import {
   buildShareText,
   calculateSettlement,
+  formatForeignAmount,
+  formatRateLabel,
   formatYen
 } from '../logic/settlementCalculator';
 import {
   generateId,
+  getEffectiveExchangeRate,
+  isForeignCurrencyCode,
+  isForeignExpense,
+  normalizeForeignAmount,
+  recalculateExpensesForRate,
+  resolveExpenseAmountYen,
   roundingUnitLabel,
+  type CurrencyCode,
   type Expense,
   type SplitSession
 } from '../model/types';
 import {
   openConfirmDialog,
+  openExchangeRateDialog,
   openExpenseEditorDialog,
   openHelpDialog,
   openRoundingPickerDialog,
@@ -76,6 +86,7 @@ export function renderSessionDetailView(
   let unsubscribeShared: (() => void) | null = null;
   let activeTab: 'expenses' | 'settlement' = 'expenses';
   let lastUsedPayerId: string | undefined;
+  let lastUsedCurrency: CurrencyCode | undefined;
 
   let session: SplitSession | null = null;
   let loadState: 'ready' | 'loading' | 'not-found' | 'error' = 'ready';
@@ -207,8 +218,57 @@ export function renderSessionDetailView(
     const current = session;
     openSessionEditorDialog({
       existing: current,
-      onSave: (title, members, roundingUnit) => {
-        persistMeta({ ...current, title, members, roundingUnit });
+      onSave: ({ title, members, roundingUnit, foreignCurrency, exchangeRate }) => {
+        const next: SplitSession = {
+          ...current,
+          title,
+          members,
+          roundingUnit,
+          expenses: recalculateExpensesForRate(
+            current.expenses,
+            foreignCurrency,
+            exchangeRate
+          )
+        };
+        if (foreignCurrency && exchangeRate !== undefined) {
+          next.foreignCurrency = foreignCurrency;
+          next.exchangeRate = exchangeRate;
+        } else {
+          delete next.foreignCurrency;
+          delete next.exchangeRate;
+          lastUsedCurrency = undefined;
+        }
+        persistMeta(next);
+      }
+    });
+  };
+
+  const openRateEditor = () => {
+    if (!session || !session.foreignCurrency) return;
+    const current = session;
+    const foreignCurrency = current.foreignCurrency;
+    const currentRate = getEffectiveExchangeRate(current);
+    if (!foreignCurrency || currentRate === undefined) return;
+
+    const foreignExpenseCount = current.expenses.filter(
+      (e) => isForeignExpense(e) && e.currency === foreignCurrency
+    ).length;
+
+    openExchangeRateDialog({
+      foreignCurrency,
+      currentRate,
+      foreignExpenseCount,
+      onSave: (newRate) => {
+        persistMeta({
+          ...current,
+          exchangeRate: newRate,
+          expenses: recalculateExpensesForRate(
+            current.expenses,
+            foreignCurrency,
+            newRate
+          )
+        });
+        showToast(`為替レートを ${formatRateLabel(foreignCurrency, newRate)} に更新しました`);
       }
     });
   };
@@ -228,20 +288,38 @@ export function renderSessionDetailView(
 
   const openAddExpenseDialog = () => {
     if (!session) return;
+    const current = session;
+    const effectiveRate = getEffectiveExchangeRate(current);
     openExpenseEditorDialog({
-      members: session.members,
+      members: current.members,
       defaultPayerId: lastUsedPayerId,
-      onSave: (title, amountYen, payerId, participantIds, memo) => {
+      foreignCurrency: current.foreignCurrency,
+      exchangeRate: effectiveRate,
+      defaultCurrency:
+        lastUsedCurrency &&
+        (lastUsedCurrency === 'JPY' || lastUsedCurrency === current.foreignCurrency)
+          ? lastUsedCurrency
+          : current.foreignCurrency ?? 'JPY',
+      onSave: (payload) => {
         const newExpense: Expense = {
           id: generateId(),
-          title,
-          amountYen,
-          payerId,
-          participantIds,
-          memo,
-          createdAt: Date.now()
+          title: payload.title,
+          amountYen: payload.amountYen,
+          payerId: payload.payerId,
+          participantIds: payload.participantIds,
+          memo: payload.memo,
+          createdAt: Date.now(),
+          ...(payload.currency &&
+          payload.currency !== 'JPY' &&
+          typeof payload.originalAmount === 'number'
+            ? {
+                currency: payload.currency,
+                originalAmount: payload.originalAmount
+              }
+            : {})
         };
-        lastUsedPayerId = payerId;
+        lastUsedPayerId = payload.payerId;
+        lastUsedCurrency = payload.currency ?? 'JPY';
         persistUpsertExpense(newExpense, false);
       }
     });
@@ -298,6 +376,14 @@ export function renderSessionDetailView(
               label: 'セッション名・メンバー編集',
               onSelect: openSessionEditor
             },
+            ...(current.foreignCurrency
+              ? [
+                  {
+                    label: '為替レートを変更',
+                    onSelect: openRateEditor
+                  }
+                ]
+              : []),
             {
               label: current.isArchived ? '進行中に戻す' : '完了（アーカイブ）にする',
               onSelect: () => {
@@ -423,6 +509,19 @@ export function renderSessionDetailView(
           ? 'すべて精算済'
           : `精算 ${settledCount}/${summary.transfers.length}`;
 
+    const effectiveRate = getEffectiveExchangeRate(current);
+    let foreignSumOriginal = 0;
+    let foreignSumYen = 0;
+    if (current.foreignCurrency) {
+      for (const exp of current.expenses) {
+        if (isForeignExpense(exp) && exp.currency === current.foreignCurrency) {
+          foreignSumOriginal += exp.originalAmount ?? 0;
+          foreignSumYen += resolveExpenseAmountYen(exp, current);
+        }
+      }
+      foreignSumOriginal = normalizeForeignAmount(foreignSumOriginal);
+    }
+
     const heroSection = el('section', { className: 'detail-hero-wrap' }, [
       el('div', { className: 'detail-hero-card' }, [
         el('div', { className: 'detail-hero-amount-block' }, [
@@ -433,24 +532,46 @@ export function renderSessionDetailView(
           el('div', {
             className: 'detail-hero-amount',
             text: formatYen(summary.totalExpenseYen)
-          })
+          }),
+          current.foreignCurrency && foreignSumOriginal > 0
+            ? el('div', {
+                className: 'detail-hero-sub tabular-nums',
+                text: `うち ${formatForeignAmount(foreignSumOriginal, current.foreignCurrency)}（換算 ${formatYen(foreignSumYen)}）`
+              })
+            : null
         ]),
-        el(
-          'button',
-          {
-            className: 'hero-pill-btn detail-hero-rounding',
-            attrs: { type: 'button' },
-            onClick: () => {
-              openRoundingPickerDialog({
-                current: current.roundingUnit,
-                onSelect: (unit) => {
-                  persistMeta({ ...current, roundingUnit: unit });
-                }
-              });
-            }
-          },
-          [createIcon('sliders', 13), `端数 ${roundingUnitLabel(current.roundingUnit)}`]
-        ),
+        el('div', { className: 'detail-hero-pills detail-hero-rounding' }, [
+          current.foreignCurrency && effectiveRate !== undefined
+            ? el(
+                'button',
+                {
+                  className: 'hero-pill-btn',
+                  attrs: { type: 'button', title: '為替レートを変更' },
+                  onClick: openRateEditor
+                },
+                [
+                  createIcon('globe', 13),
+                  formatRateLabel(current.foreignCurrency, effectiveRate)
+                ]
+              )
+            : null,
+          el(
+            'button',
+            {
+              className: 'hero-pill-btn',
+              attrs: { type: 'button' },
+              onClick: () => {
+                openRoundingPickerDialog({
+                  current: current.roundingUnit,
+                  onSelect: (unit) => {
+                    persistMeta({ ...current, roundingUnit: unit });
+                  }
+                });
+              }
+            },
+            [createIcon('sliders', 13), `端数 ${roundingUnitLabel(current.roundingUnit)}`]
+          )
+        ]),
         el('div', { className: 'detail-hero-meta' }, [
           el('div', { className: 'detail-hero-members' }, [
             createIcon('users', 14),
@@ -588,8 +709,32 @@ export function renderSessionDetailView(
           validIds.length === current.members.length
             ? `全員 (${current.members.length}人)`
             : validIds.map((id) => memberMap.get(id)?.name ?? '').join('、');
+        const resolvedYen = resolveExpenseAmountYen(expense, current);
         const perPerson =
-          validIds.length > 0 ? Math.trunc(expense.amountYen / validIds.length) : 0;
+          validIds.length > 0 ? Math.trunc(resolvedYen / validIds.length) : 0;
+        const isForeign =
+          isForeignCurrencyCode(expense.currency) &&
+          typeof expense.originalAmount === 'number' &&
+          expense.originalAmount > 0;
+
+        const amountNode = isForeign
+          ? el('div', { className: 'expense-amount-wrap' }, [
+              el('span', {
+                className: 'expense-amount',
+                text: formatForeignAmount(
+                  expense.originalAmount!,
+                  expense.currency as Exclude<CurrencyCode, 'JPY'>
+                )
+              }),
+              el('span', {
+                className: 'expense-amount-sub tabular-nums',
+                text: `≈ ${formatYen(resolvedYen)}`
+              })
+            ])
+          : el('span', {
+              className: 'expense-amount',
+              text: formatYen(resolvedYen)
+            });
 
         const card = el(
           'article',
@@ -599,12 +744,29 @@ export function renderSessionDetailView(
               openExpenseEditorDialog({
                 members: current.members,
                 existing: expense,
-                onSave: (title, amountYen, payerId, participantIds, memo) => {
-                  lastUsedPayerId = payerId;
-                  persistUpsertExpense(
-                    { ...expense, title, amountYen, payerId, participantIds, memo },
-                    true
-                  );
+                foreignCurrency: current.foreignCurrency,
+                exchangeRate: getEffectiveExchangeRate(current),
+                onSave: (payload) => {
+                  lastUsedPayerId = payload.payerId;
+                  lastUsedCurrency = payload.currency ?? 'JPY';
+                  const updatedExpense: Expense = {
+                    id: expense.id,
+                    title: payload.title,
+                    amountYen: payload.amountYen,
+                    payerId: payload.payerId,
+                    participantIds: payload.participantIds,
+                    memo: payload.memo,
+                    createdAt: expense.createdAt,
+                    ...(payload.currency &&
+                    payload.currency !== 'JPY' &&
+                    typeof payload.originalAmount === 'number'
+                      ? {
+                          currency: payload.currency,
+                          originalAmount: payload.originalAmount
+                        }
+                      : {})
+                  };
+                  persistUpsertExpense(updatedExpense, true);
                 },
                 onDelete: (target) => {
                   persistDeleteExpense(target);
@@ -615,10 +777,7 @@ export function renderSessionDetailView(
           [
             el('div', { className: 'expense-card-top' }, [
               el('span', { className: 'expense-title', text: expense.title }),
-              el('span', {
-                className: 'expense-amount',
-                text: formatYen(expense.amountYen)
-              })
+              amountNode
             ]),
             el('div', { className: 'expense-meta' }, [
               el('span', { className: 'meta-pill', text: `${payerName} 立替` }),

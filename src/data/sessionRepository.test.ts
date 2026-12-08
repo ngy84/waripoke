@@ -158,4 +158,90 @@ describe('SessionRepository', () => {
     expect(repo.getSessionBySharedId('abc12345678901234567890')?.title).toBe('共有旅行（更新）');
     expect(events).toHaveLength(2);
   });
+
+  it('外貨設定（台湾ドル）と外貨・日本円混在記録の保存・復元および不正値の安全フォールバックができる', () => {
+    const repo = new SessionRepository(storage);
+    const twSession: SplitSession = {
+      id: 'tw1',
+      title: '台北旅行',
+      members: [
+        { id: 'm1', name: '太郎' },
+        { id: 'm2', name: '花子' }
+      ],
+      foreignCurrency: 'TWD',
+      exchangeRate: 4.85,
+      expenses: [
+        {
+          id: 'e1',
+          title: '夜市',
+          amountYen: 1455,
+          currency: 'TWD',
+          originalAmount: 300,
+          payerId: 'm1',
+          participantIds: ['m1', 'm2'],
+          memo: '',
+          createdAt: 1000
+        },
+        {
+          id: 'e2',
+          title: '空港バス',
+          amountYen: 2600,
+          payerId: 'm2',
+          participantIds: ['m1', 'm2'],
+          memo: '',
+          createdAt: 2000
+        }
+      ],
+      roundingUnit: 10,
+      settledTransferKeys: [],
+      isArchived: false,
+      createdAt: 1000,
+      updatedAt: 1000
+    };
+
+    repo.upsertSession(twSession);
+    const loaded = repo.getSession('tw1');
+    expect(loaded?.foreignCurrency).toBe('TWD');
+    expect(loaded?.exchangeRate).toBe(4.85);
+    expect(loaded?.expenses[0].currency).toBe('TWD');
+    expect(loaded?.expenses[0].originalAmount).toBe(300);
+    expect(loaded?.expenses[1].currency).toBeUndefined();
+    expect(loaded?.expenses[1].originalAmount).toBeUndefined();
+
+    // 不正なレート・未知通貨が入っていてもクラッシュせず安全にフォールバックする
+    storage.setItem(
+      'waripoke_sessions_v1',
+      JSON.stringify({
+        version: 1,
+        sessions: [
+          {
+            id: 'broken-rate',
+            title: '不正レート',
+            foreignCurrency: 'TWD',
+            exchangeRate: -5,
+            members: [
+              { id: 'm1', name: 'A' },
+              { id: 'm2', name: 'B' }
+            ],
+            expenses: [
+              {
+                id: 'e-bad',
+                title: 'テスト',
+                amountYen: 500,
+                currency: 'UNKNOWN',
+                originalAmount: -10,
+                payerId: 'm1',
+                participantIds: ['m1', 'm2']
+              }
+            ]
+          }
+        ]
+      })
+    );
+    const recovered = repo.getSession('broken-rate');
+    expect(recovered?.foreignCurrency).toBe('TWD');
+    expect(recovered?.exchangeRate).toBe(4.8);
+    expect(recovered?.expenses[0].currency).toBeUndefined();
+    expect(recovered?.expenses[0].originalAmount).toBeUndefined();
+  });
 });

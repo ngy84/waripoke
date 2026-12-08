@@ -2,10 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
   buildShareText,
   calculateSettlement,
+  formatForeignAmount,
+  formatRateLabel,
   formatYen,
   roundAmount
 } from './settlementCalculator';
-import type { Member, SplitSession } from '../model/types';
+import {
+  convertForeignToYen,
+  getSessionTotalAmountYen,
+  recalculateExpensesForRate,
+  type Member,
+  type SplitSession
+} from '../model/types';
 
 function createBaseSession(overrides: Partial<SplitSession> = {}): SplitSession {
   const now = 1700000000000;
@@ -163,5 +171,84 @@ describe('SettlementCalculator', () => {
     expect(text).toContain('端数丸め: 100円単位');
     expect(text).toContain('[済] 花子 → 太郎 : ¥500（調整前 ¥525）');
     expect(text).toContain('・ランチ: ¥1,050（太郎が立替 / 対象2人）');
+  });
+
+  it('foreignCurrencyMixAndRateChange: 台湾ドルと日本円の混在精算とレート変更時の一括再計算', () => {
+    const a: Member = { id: 'a', name: '太郎' };
+    const b: Member = { id: 'b', name: '花子' };
+
+    const session = createBaseSession({
+      title: '台湾旅行',
+      members: [a, b],
+      foreignCurrency: 'TWD',
+      exchangeRate: 4.8,
+      expenses: [
+        {
+          id: 'e1',
+          title: '航空券',
+          amountYen: 20000,
+          payerId: a.id,
+          participantIds: [a.id, b.id],
+          memo: '',
+          createdAt: 100
+        },
+        {
+          id: 'e2',
+          title: '小籠包',
+          amountYen: 2880,
+          currency: 'TWD',
+          originalAmount: 600,
+          payerId: b.id,
+          participantIds: [a.id, b.id],
+          memo: '',
+          createdAt: 200
+        }
+      ]
+    });
+
+    // 1 NT$ = 4.8円 → 小籠包 = ¥2,880、合計 ¥22,880、A支払 ¥20,000 / B支払 ¥2,880 → B→A ¥8,560
+    const summaryBefore = calculateSettlement(session);
+    expect(summaryBefore.totalExpenseYen).toBe(22880);
+    expect(getSessionTotalAmountYen(session)).toBe(22880);
+    expect(summaryBefore.balances.reduce((acc, item) => acc + item.netYen, 0)).toBe(0);
+    expect(summaryBefore.transfers).toHaveLength(1);
+    expect(summaryBefore.transfers[0].from.id).toBe('b');
+    expect(summaryBefore.transfers[0].to.id).toBe('a');
+    expect(summaryBefore.transfers[0].displayAmountYen).toBe(8560);
+    expect(summaryBefore.transfers[0].key).toBe('b->a:8560');
+
+    // セッションのレートを 5.0円 に変更すると、既存の NT$ 記録も一括で再計算される（小籠包 = ¥3,000）
+    const updatedRateSession: SplitSession = {
+      ...session,
+      exchangeRate: 5.0
+    };
+    const summaryAfter = calculateSettlement(updatedRateSession);
+    expect(summaryAfter.totalExpenseYen).toBe(23000);
+    expect(getSessionTotalAmountYen(updatedRateSession)).toBe(23000);
+    expect(summaryAfter.balances.reduce((acc, item) => acc + item.netYen, 0)).toBe(0);
+    expect(summaryAfter.transfers[0].displayAmountYen).toBe(8500);
+    // 金額変化により精算済みキーも自動更新される
+    expect(summaryAfter.transfers[0].key).toBe('b->a:8500');
+
+    // recalculateExpensesForRate は外貨記録のみ更新し日本円記録は維持する
+    const recalculated = recalculateExpensesForRate(session.expenses, 'TWD', 5.0);
+    expect(recalculated[0].amountYen).toBe(20000);
+    expect(recalculated[1].amountYen).toBe(3000);
+
+    // 共有テキストにレートと外貨元金額＋円換算額が含まれる
+    const shareText = buildShareText(updatedRateSession, summaryAfter);
+    expect(shareText).toContain('為替レート: 1 NT$ = 5円');
+    expect(shareText).toContain('・航空券: ¥20,000（太郎が立替 / 対象2人）');
+    expect(shareText).toContain('・小籠包: NT$600（¥3,000 / 花子が立替 / 対象2人）');
+  });
+
+  it('convertForeignToYen & formatters: 端数丸め・最小1円保証・表示フォーマット', () => {
+    expect(convertForeignToYen(100, 4.85)).toBe(485);
+    expect(convertForeignToYen(10.5, 4.8)).toBe(50);
+    expect(convertForeignToYen(0.01, 0.1)).toBe(1);
+    expect(convertForeignToYen(0, 4.8)).toBe(0);
+    expect(formatForeignAmount(1200, 'TWD')).toBe('NT$1,200');
+    expect(formatForeignAmount(120.5, 'TWD')).toBe('NT$120.5');
+    expect(formatRateLabel('TWD', 4.85)).toBe('1 NT$ = 4.85円');
   });
 });

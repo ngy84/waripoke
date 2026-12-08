@@ -9,8 +9,15 @@ import {
 } from 'firebase/firestore';
 import {
   generateId,
+  getEffectiveExchangeRate,
+  getForeignCurrencySpec,
+  isForeignCurrencyCode,
+  normalizeExchangeRate,
+  normalizeForeignAmount,
   roundingUnitFromStep,
+  type CurrencyCode,
   type Expense,
+  type ForeignCurrencyCode,
   type Member,
   type SplitSession
 } from '../model/types';
@@ -27,6 +34,8 @@ export interface PersistedSharedMeta {
   updatedAt: number;
   members: Array<{ id: string; name: string }>;
   settledTransferKeys: string[];
+  foreignCurrency: ForeignCurrencyCode | null;
+  exchangeRate: number | null;
   shareVersion: number;
 }
 
@@ -34,6 +43,8 @@ export interface PersistedSharedExpense {
   id: string;
   title: string;
   amountYen: number;
+  currency?: CurrencyCode;
+  originalAmount?: number;
   payerId: string;
   participantIds: string[];
   memo: string;
@@ -60,7 +71,7 @@ export function buildShareUrl(shareId: string, baseHref?: string): string {
 }
 
 export function serializeSharedExpense(e: Expense): PersistedSharedExpense {
-  return {
+  const result: PersistedSharedExpense = {
     id: e.id,
     title: e.title,
     amountYen: Math.trunc(e.amountYen),
@@ -69,6 +80,16 @@ export function serializeSharedExpense(e: Expense): PersistedSharedExpense {
     memo: e.memo,
     createdAt: e.createdAt
   };
+  if (
+    isForeignCurrencyCode(e.currency) &&
+    typeof e.originalAmount === 'number' &&
+    Number.isFinite(e.originalAmount) &&
+    e.originalAmount > 0
+  ) {
+    result.currency = e.currency;
+    result.originalAmount = normalizeForeignAmount(e.originalAmount);
+  }
+  return result;
 }
 
 export function parseSharedExpense(id: string, raw: unknown): Expense | null {
@@ -84,7 +105,7 @@ export function parseSharedExpense(id: string, raw: unknown): Expense | null {
     return null;
   }
 
-  return {
+  const parsed: Expense = {
     id: typeof obj.id === 'string' && obj.id.length > 0 ? obj.id : id,
     title: obj.title,
     amountYen: Math.trunc(obj.amountYen),
@@ -95,6 +116,16 @@ export function parseSharedExpense(id: string, raw: unknown): Expense | null {
     memo: typeof obj.memo === 'string' ? obj.memo : '',
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now()
   };
+  if (
+    isForeignCurrencyCode(obj.currency) &&
+    typeof obj.originalAmount === 'number' &&
+    Number.isFinite(obj.originalAmount) &&
+    obj.originalAmount > 0
+  ) {
+    parsed.currency = obj.currency;
+    parsed.originalAmount = normalizeForeignAmount(obj.originalAmount);
+  }
+  return parsed;
 }
 
 export function composeSharedSession(
@@ -122,7 +153,7 @@ export function composeSharedSession(
     ? obj.settledTransferKeys.filter((k): k is string => typeof k === 'string')
     : [];
 
-  return {
+  const composed: SplitSession = {
     id: `shared_${shareId}`,
     sharedId: shareId,
     title: obj.title,
@@ -136,6 +167,15 @@ export function composeSharedSession(
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now
   };
+  if (isForeignCurrencyCode(obj.foreignCurrency)) {
+    composed.foreignCurrency = obj.foreignCurrency;
+    const rawRate = obj.exchangeRate;
+    composed.exchangeRate =
+      typeof rawRate === 'number' && Number.isFinite(rawRate) && rawRate > 0
+        ? normalizeExchangeRate(rawRate)
+        : getForeignCurrencySpec(obj.foreignCurrency).defaultRateToJpy;
+  }
+  return composed;
 }
 
 export function formatSharedError(err: unknown): string {
@@ -162,6 +202,7 @@ export async function publishSessionAsShared(session: SplitSession): Promise<str
   const shareId = session.sharedId || generateShareId();
   const now = Date.now();
   const metaRef = doc(services.db, 'sharedSessions', shareId);
+  const effectiveRate = getEffectiveExchangeRate(session);
   const meta: PersistedSharedMeta = {
     id: shareId,
     title: session.title,
@@ -171,6 +212,11 @@ export async function publishSessionAsShared(session: SplitSession): Promise<str
     updatedAt: now,
     members: session.members.map((m) => ({ id: m.id, name: m.name })),
     settledTransferKeys: [...session.settledTransferKeys],
+    foreignCurrency: session.foreignCurrency ?? null,
+    exchangeRate:
+      session.foreignCurrency && effectiveRate !== undefined
+        ? normalizeExchangeRate(effectiveRate)
+        : null,
     shareVersion: 1
   };
 
@@ -276,7 +322,14 @@ export async function updateSharedSessionMeta(
   shareId: string,
   session: Pick<
     SplitSession,
-    'title' | 'members' | 'roundingUnit' | 'settledTransferKeys' | 'isArchived' | 'createdAt'
+    | 'title'
+    | 'members'
+    | 'roundingUnit'
+    | 'settledTransferKeys'
+    | 'isArchived'
+    | 'createdAt'
+    | 'foreignCurrency'
+    | 'exchangeRate'
   >
 ): Promise<void> {
   const services = getFirebaseServices();
@@ -285,6 +338,7 @@ export async function updateSharedSessionMeta(
   }
 
   const metaRef = doc(services.db, 'sharedSessions', shareId);
+  const effectiveRate = getEffectiveExchangeRate(session);
   const meta: PersistedSharedMeta = {
     id: shareId,
     title: session.title,
@@ -294,6 +348,11 @@ export async function updateSharedSessionMeta(
     updatedAt: Date.now(),
     members: session.members.map((m) => ({ id: m.id, name: m.name })),
     settledTransferKeys: [...session.settledTransferKeys],
+    foreignCurrency: session.foreignCurrency ?? null,
+    exchangeRate:
+      session.foreignCurrency && effectiveRate !== undefined
+        ? normalizeExchangeRate(effectiveRate)
+        : null,
     shareVersion: 1
   };
   await setDoc(metaRef, meta, { merge: true });

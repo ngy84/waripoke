@@ -5,10 +5,13 @@ import {
   updateSharedSessionMeta
 } from '../data/sharedSessionService';
 import { getEffectiveTheme, toggleTheme } from '../data/themePreference';
-import { calculateSettlement, formatYen } from '../logic/settlementCalculator';
+import { calculateSettlement, formatRateLabel, formatYen } from '../logic/settlementCalculator';
 import {
   generateId,
+  getEffectiveExchangeRate,
+  getForeignCurrencySpec,
   getSessionTotalAmountYen,
+  recalculateExpensesForRate,
   type SplitSession
 } from '../model/types';
 import {
@@ -137,7 +140,7 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
 
     const openCreateSession = () => {
       openSessionEditorDialog({
-        onSave: (title, members, roundingUnit) => {
+        onSave: ({ title, members, roundingUnit, foreignCurrency, exchangeRate }) => {
           const now = Date.now();
           const newSession: SplitSession = {
             id: generateId(),
@@ -148,7 +151,10 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
             settledTransferKeys: [],
             isArchived: false,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            ...(foreignCurrency && exchangeRate !== undefined
+              ? { foreignCurrency, exchangeRate }
+              : {})
           };
           repository.upsertSession(newSession);
           showArchived = false;
@@ -378,13 +384,26 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
               onSelect: () => {
                 openSessionEditorDialog({
                   existing: session,
-                  onSave: (title, members, roundingUnit) => {
-                    const updated = repository.upsertSession({
+                  onSave: ({ title, members, roundingUnit, foreignCurrency, exchangeRate }) => {
+                    const nextBase: SplitSession = {
                       ...session,
                       title,
                       members,
-                      roundingUnit
-                    });
+                      roundingUnit,
+                      expenses: recalculateExpensesForRate(
+                        session.expenses,
+                        foreignCurrency,
+                        exchangeRate
+                      )
+                    };
+                    if (foreignCurrency && exchangeRate !== undefined) {
+                      nextBase.foreignCurrency = foreignCurrency;
+                      nextBase.exchangeRate = exchangeRate;
+                    } else {
+                      delete nextBase.foreignCurrency;
+                      delete nextBase.exchangeRate;
+                    }
+                    const updated = repository.upsertSession(nextBase);
                     if (updated.sharedId) {
                       void updateSharedSessionMeta(updated.sharedId, updated).catch((err) => {
                         showToast(formatSharedError(err));
@@ -436,6 +455,11 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
       [createIcon('moreVertical', 17)]
     );
 
+    const foreignSpec = session.foreignCurrency
+      ? getForeignCurrencySpec(session.foreignCurrency)
+      : null;
+    const effectiveRate = getEffectiveExchangeRate(session);
+
     const card = el(
       'article',
       {
@@ -451,6 +475,18 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
       [
         el('div', { className: 'session-card-top' }, [
           el('h2', { className: 'session-card-title', text: session.title }),
+          foreignSpec && effectiveRate !== undefined
+            ? el(
+                'span',
+                {
+                  className: 'currency-badge',
+                  attrs: {
+                    title: `${foreignSpec.name}対応（${formatRateLabel(foreignSpec.code, effectiveRate)}）`
+                  }
+                },
+                [createIcon('globe', 11), foreignSpec.symbol]
+              )
+            : null,
           isShared
             ? el('span', { className: 'shared-badge', attrs: { title: '共同編集リンク共有中' } }, [
                 createIcon('link', 11),
