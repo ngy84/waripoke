@@ -19,6 +19,15 @@ type Route =
 
 initTheme();
 
+// iOS Safari / PWA での誤ピンチズームを抑止
+document.addEventListener(
+  'gesturestart',
+  (event) => {
+    event.preventDefault();
+  },
+  { passive: false }
+);
+
 // Service Worker を登録（オフライン動作＆自動更新）
 registerSW({
   immediate: true,

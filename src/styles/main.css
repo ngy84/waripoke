@@ -126,13 +126,23 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  touch-action: manipulation;
 }
 
 button,
 input,
-textarea {
+textarea,
+select {
   font: inherit;
   color: inherit;
+  touch-action: manipulation;
+}
+
+a,
+label {
+  touch-action: manipulation;
 }
 
 button {
@@ -1551,7 +1561,7 @@ input:focus-visible {
   border-radius: var(--wp-radius-sm);
   border: 1px solid var(--wp-divider);
   background: var(--wp-input-bg);
-  font-size: 15px;
+  font-size: 16px;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -2261,10 +2271,16 @@ input:focus-visible {
 }
 
 .share-url-input {
-  font-size: 13px;
+  font-size: 16px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--wp-text-secondary);
   background: var(--wp-surface);
+}
+
+@media (min-width: 720px) {
+  .share-url-input {
+    font-size: 13px;
+  }
 }
 
 .shared-state-back-btn {
