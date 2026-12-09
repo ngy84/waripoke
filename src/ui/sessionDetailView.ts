@@ -38,7 +38,7 @@ import {
   openShareSessionDialog,
   type RepaymentPrefill
 } from './dialogs';
-import { el, openPopupMenu, showToast } from './dom';
+import { amountSizeClass, el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
 
 export interface SessionDetailViewOptions {
@@ -548,6 +548,8 @@ export function renderSessionDetailView(
       );
     }
 
+    const heroAmountText = formatYen(summary.totalExpenseYen);
+
     const heroSection = el('section', { className: 'detail-hero-wrap' }, [
       el('div', { className: 'detail-hero-card' }, [
         el('div', { className: 'detail-hero-amount-block' }, [
@@ -571,8 +573,8 @@ export function renderSessionDetailView(
               : null
           ]),
           el('div', {
-            className: 'detail-hero-amount',
-            text: formatYen(summary.totalExpenseYen)
+            className: amountSizeClass('detail-hero-amount', heroAmountText),
+            text: heroAmountText
           }),
           heroSubParts.length > 0
             ? el('div', {
@@ -761,14 +763,18 @@ export function renderSessionDetailView(
           typeof expense.originalAmount === 'number' &&
           expense.originalAmount > 0;
 
+        const primaryAmountText = isForeign
+          ? formatForeignAmount(
+              expense.originalAmount!,
+              expense.currency as Exclude<CurrencyCode, 'JPY'>
+            )
+          : formatYen(resolvedYen);
+
         const amountNode = isForeign
           ? el('div', { className: 'expense-amount-wrap' }, [
               el('span', {
-                className: 'expense-amount',
-                text: formatForeignAmount(
-                  expense.originalAmount!,
-                  expense.currency as Exclude<CurrencyCode, 'JPY'>
-                )
+                className: amountSizeClass('expense-amount', primaryAmountText),
+                text: primaryAmountText
               }),
               el('span', {
                 className: 'expense-amount-sub tabular-nums',
@@ -776,8 +782,8 @@ export function renderSessionDetailView(
               })
             ])
           : el('span', {
-              className: 'expense-amount',
-              text: formatYen(resolvedYen)
+              className: amountSizeClass('expense-amount', primaryAmountText),
+              text: primaryAmountText
             });
 
         let metaNode: HTMLElement;
@@ -1010,6 +1016,7 @@ export function renderSessionDetailView(
           [createIcon('check', 14)]
         );
 
+        const transferAmountText = formatYen(transfer.displayAmountYen);
         const card = el(
           'div',
           {
@@ -1018,37 +1025,39 @@ export function renderSessionDetailView(
           },
           [
             checkBox,
-            el('div', { className: 'transfer-info' }, [
-              el('div', { className: 'transfer-parties' }, [
-                el('span', { text: transfer.from.name }),
-                createIcon('arrowRight', 14, 'transfer-arrow'),
-                el('span', { text: transfer.to.name })
+            el('div', { className: 'transfer-body' }, [
+              el('div', { className: 'transfer-main' }, [
+                el('div', { className: 'transfer-parties' }, [
+                  el('span', { text: transfer.from.name }),
+                  createIcon('arrowRight', 14, 'transfer-arrow'),
+                  el('span', { text: transfer.to.name })
+                ]),
+                el('div', {
+                  className: amountSizeClass('transfer-amount', transferAmountText),
+                  text: transferAmountText
+                })
               ]),
-              el('div', { className: 'transfer-sub', text: subText })
-            ]),
-            el('div', { className: 'transfer-right' }, [
-              el('div', {
-                className: 'transfer-amount',
-                text: formatYen(transfer.displayAmountYen)
-              }),
-              !isDone
-                ? el('button', {
-                    className: 'transfer-partial-btn',
-                    text: '一部精算',
-                    attrs: {
-                      type: 'button',
-                      title: `${transfer.from.name}から${transfer.to.name}への一部精算を記録`
-                    },
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      openAddExpenseDialog('repayment', {
-                        fromId: transfer.from.id,
-                        toId: transfer.to.id,
-                        remainingAmountYen: transfer.rawAmountYen
-                      });
-                    }
-                  })
-                : null
+              el('div', { className: 'transfer-footer' }, [
+                el('div', { className: 'transfer-sub', text: subText }),
+                !isDone
+                  ? el('button', {
+                      className: 'transfer-partial-btn',
+                      text: '一部精算',
+                      attrs: {
+                        type: 'button',
+                        title: `${transfer.from.name}から${transfer.to.name}への一部精算を記録`
+                      },
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        openAddExpenseDialog('repayment', {
+                          fromId: transfer.from.id,
+                          toId: transfer.to.id,
+                          remainingAmountYen: transfer.rawAmountYen
+                        });
+                      }
+                    })
+                  : null
+              ])
             ])
           ]
         );
@@ -1135,14 +1144,14 @@ export function renderSessionDetailView(
 
       balancesCard.appendChild(
         el('div', { className: 'balance-row' }, [
-          el('div', {}, [
+          el('div', { className: 'balance-info' }, [
             el('div', { className: 'balance-name', text: balance.member.name }),
             el('div', {
               className: 'balance-detail',
               text: detailParts.join(' / ')
             })
           ]),
-          el('div', { className: netClass, text: netText })
+          el('div', { className: amountSizeClass(netClass, netText), text: netText })
         ])
       );
     }

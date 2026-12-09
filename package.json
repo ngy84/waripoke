@@ -1,6 +1,6 @@
 {
   "name": "waripoke-pwa",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "private": true,
   "description": "ポケット感覚で使える、複数セッション・共同編集対応の立て替え精算 PWA アプリ",
   "type": "module",

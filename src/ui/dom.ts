@@ -37,6 +37,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+export function amountSizeClass(baseClass: string, formatted: string): string {
+  const len = formatted.length;
+  if (len >= 17) return `${baseClass} is-xlong`;
+  if (len >= 13) return `${baseClass} is-long`;
+  return baseClass;
+}
+
 let toastContainer: HTMLDivElement | null = null;
 
 export function showToast(message: string, durationMs = 2400): void {

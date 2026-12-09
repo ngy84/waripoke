@@ -22,7 +22,7 @@ import {
   openSessionEditorDialog,
   openShareSessionDialog
 } from './dialogs';
-import { el, openPopupMenu, showToast } from './dom';
+import { amountSizeClass, el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
 
 export interface SessionListViewOptions {
@@ -468,6 +468,8 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
         ? `立て替え ${normalExpenseCount}件 · 事前精算 ${repaymentCount}件`
         : `記録 ${session.expenses.length}件`;
 
+    const totalAmountText = formatYen(getSessionTotalAmountYen(session));
+
     const card = el(
       'article',
       {
@@ -520,8 +522,8 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
           }),
           el('div', { className: 'session-card-total-wrap' }, [
             el('span', {
-              className: 'session-card-total',
-              text: formatYen(getSessionTotalAmountYen(session))
+              className: amountSizeClass('session-card-total', totalAmountText),
+              text: totalAmountText
             }),
             createIcon('chevronRight', 16)
           ])
