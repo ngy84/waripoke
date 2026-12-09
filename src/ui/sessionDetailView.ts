@@ -44,6 +44,7 @@ import {
 } from './dialogs';
 import { amountSizeClass, el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
+import { exportSessionsToFile, openImportFilePicker } from './transferActions';
 
 export interface SessionDetailViewOptions {
   root: HTMLElement;
@@ -496,6 +497,19 @@ export function renderSessionDetailView(
               label: isSharedMode ? '招待 URL を表示' : '共同編集・招待 URL を作成',
               onSelect: openShareDialog
             },
+            {
+              label: 'このセッションをエクスポート',
+              onSelect: () => exportSessionsToFile([current], 'waripoke-session')
+            },
+            ...(!isSharedMode
+              ? [
+                  {
+                    label: 'セッションをインポート',
+                    onSelect: () =>
+                      openImportFilePicker({ repository, onImported: () => onBack() })
+                  }
+                ]
+              : []),
             {
               label: 'セッション名・メンバー編集',
               onSelect: openSessionEditor

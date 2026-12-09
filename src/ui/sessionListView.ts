@@ -27,6 +27,7 @@ import {
 } from './dialogs';
 import { amountSizeClass, el, openPopupMenu, showToast } from './dom';
 import { createIcon } from './icons';
+import { exportSessionsToFile, openImportFilePicker } from './transferActions';
 
 export interface SessionListViewOptions {
   root: HTMLElement;
@@ -230,6 +231,36 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
         [createIcon(currentTheme === 'dark' ? 'sun' : 'moon', 17)]
       )
     );
+
+    const appMenuBtn = el(
+      'button',
+      {
+        className: 'btn btn-icon-bordered',
+        attrs: { type: 'button', 'aria-label': 'メニュー', title: 'メニュー' },
+        onClick: () => {
+          openPopupMenu(appMenuBtn, [
+            {
+              label: '全セッションをエクスポート',
+              onSelect: () =>
+                exportSessionsToFile(repository.loadSessions(), 'waripoke-backup')
+            },
+            {
+              label: 'セッションをインポート',
+              onSelect: () =>
+                openImportFilePicker({
+                  repository,
+                  onImported: () => {
+                    showArchived = false;
+                    render();
+                  }
+                })
+            }
+          ]);
+        }
+      },
+      [createIcon('moreVertical', 17)]
+    );
+    headerActions.appendChild(appMenuBtn);
 
     const filterTabs = el(
       'div',
