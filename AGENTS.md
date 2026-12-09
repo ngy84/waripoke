@@ -19,7 +19,7 @@
 
 ## 2. 主要ファイルの役割
 
-- `src/model/types.ts` — `SplitSession`, `Member`, `Expense`（`kind: 'expense' | 'repayment'`, 外貨フィールド含む）, `CurrencyCode`, `ForeignCurrencyCode`, `FOREIGN_CURRENCIES`, `RoundingUnit`, `SettlementSummary` 等の型定義、為替換算・再計算ヘルパー、UUID 生成
+- `src/model/types.ts` — `SplitSession`, `Member`, `Expense`（`kind: 'expense' | 'repayment'`, 外貨フィールド含む）, `CurrencyCode`, `ForeignCurrencyCode`, `FOREIGN_CURRENCIES`, `RoundingUnit`, `SettlementSummary` 等の型定義、為替換算・再計算・レート／金額上限バリデーションヘルパー、UUID 生成
 - `src/logic/settlementCalculator.ts` — 精算計算（外貨の動的レート再計算・事前部分精算の残額差し引き含む）、端数丸め（`1円` / `10円` / `100円`）、金額・為替レートフォーマット、LINE 等への共有テキスト生成
 - `src/logic/settlementCalculator.test.ts` — 精算・外貨換算・事前部分精算ロジックの単体テスト（Vitest）
 - `src/data/sessionRepository.ts` — `localStorage` への JSON 永続化（後方互換・外貨・事前精算・共有ブックマーク対応）と変更通知フック
@@ -51,6 +51,7 @@
    - 割り切れない端数・外貨換算・事前部分精算を含め、全メンバーの収支合計 `sum((paidYen - owedYen) + (repaidOutYen - repaidInYen))` は常に厳密に `0` を保つ。
    - 事前部分精算（`kind: 'repayment'`）は総費用（`totalExpenseYen` / `getSessionTotalAmountYen`）には含めず、収支バランスと送金残額からのみ差し引く。
    - 外貨記録はセッションの最新為替レート（`exchangeRate`）で動的に日本円換算し、レート変更時に既存外貨記録が一括再計算される設計を維持する。
+   - 入力上限として、為替レートは整数部4桁・小数部2桁（最大 `9999.99`）、金額は整数部15桁・小数部2桁（日本円は整数部15桁）を維持すること。
    - `settlementCalculator.ts` または `types.ts` を変更した場合は、必ず `settlementCalculator.test.ts` を更新・追加して `npm.cmd test` を通すこと。
 2. **メンバーの ID 管理と削除安全性**
    - メンバーは表示名ではなく UUID（`Member.id`）で参照し、名前変更が過去記録へ自動反映される設計を維持する。

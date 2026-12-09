@@ -19,8 +19,11 @@ import {
   getForeignCurrencySpec,
   isForeignExpense,
   isRepaymentExpense,
-  normalizeExchangeRate,
-  normalizeForeignAmount,
+  MAX_AMOUNT_INT_DIGITS,
+  MAX_EXCHANGE_RATE_INT_DIGITS,
+  parseExchangeRateInput,
+  parseForeignAmountInput,
+  parseYenAmountInput,
   type CurrencyCode,
   type Expense,
   type ExpenseKind,
@@ -35,6 +38,14 @@ import { createIcon } from './icons';
 
 const QUICK_TITLES = ['食事', '飲み会', '交通', '宿', '買い物', 'チケット'];
 const QUICK_REPAYMENT_TITLES = ['事前精算', '一部精算', '現金手渡し', 'PayPay', '振込'];
+
+function isPartialDecimalInput(raw: string, maxIntDigits: number): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return true;
+  if (!/^\d+\.$/.test(trimmed)) return false;
+  const intPart = trimmed.slice(0, -1).replace(/^0+(?=\d)/, '');
+  return intPart.length <= maxIntDigits;
+}
 
 interface ModalHandle {
   close: () => void;
@@ -273,10 +284,9 @@ export function openExchangeRateDialog(options: {
   const rateInput = el('input', {
     className: 'input rate-input tabular-nums',
     attrs: {
-      type: 'number',
+      type: 'text',
       inputmode: 'decimal',
-      min: '0.0001',
-      step: 'any',
+      autocomplete: 'off',
       placeholder: String(spec.defaultRateToJpy),
       value: String(currentRate)
     }
@@ -284,34 +294,39 @@ export function openExchangeRateDialog(options: {
   const rateError = el('div', { className: 'field-error' });
   const ratePreview = el('div', { className: 'rate-preview tabular-nums' });
 
-  const updatePreview = () => {
-    const parsed = Number.parseFloat(rateInput.value.trim());
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+  const updatePreview = (showError: boolean) => {
+    const raw = rateInput.value;
+    if (isPartialDecimalInput(raw, MAX_EXCHANGE_RATE_INT_DIGITS)) {
+      if (showError) rateError.textContent = '';
       ratePreview.textContent = `目安: 1 ${spec.symbol} = ${formatExchangeRate(spec.defaultRateToJpy)}円`;
       return;
     }
-    const normalized = normalizeExchangeRate(parsed);
-    const sample100 = convertForeignToYen(100, normalized);
-    const sample1000 = convertForeignToYen(1000, normalized);
+    const parsed = parseExchangeRateInput(raw);
+    if (!parsed.ok) {
+      if (showError) rateError.textContent = parsed.error;
+      ratePreview.textContent = `目安: 1 ${spec.symbol} = ${formatExchangeRate(spec.defaultRateToJpy)}円`;
+      return;
+    }
+    if (showError) rateError.textContent = '';
+    const sample100 = convertForeignToYen(100, parsed.value);
+    const sample1000 = convertForeignToYen(1000, parsed.value);
     ratePreview.textContent = `換算例: ${formatForeignAmount(100, foreignCurrency)} = ${formatYen(sample100)} / ${formatForeignAmount(1000, foreignCurrency)} = ${formatYen(sample1000)}`;
   };
 
   rateInput.addEventListener('input', () => {
-    rateError.textContent = '';
-    updatePreview();
+    updatePreview(true);
   });
-  updatePreview();
+  updatePreview(false);
 
   const submit = () => {
-    const parsed = Number.parseFloat(rateInput.value.trim());
-    const normalized = normalizeExchangeRate(parsed);
-    if (!Number.isFinite(parsed) || normalized <= 0) {
-      rateError.textContent = '0より大きい為替レートを入力してください';
+    const parsed = parseExchangeRateInput(rateInput.value);
+    if (!parsed.ok) {
+      rateError.textContent = parsed.error;
       rateInput.focus();
       return;
     }
     modal.close();
-    onSave(normalized);
+    onSave(parsed.value);
   };
 
   rateInput.addEventListener('keydown', (e) => {
@@ -499,10 +514,9 @@ export function openSessionEditorDialog(options: {
   const rateInput = el('input', {
     className: 'input rate-input tabular-nums',
     attrs: {
-      type: 'number',
+      type: 'text',
       inputmode: 'decimal',
-      min: '0.0001',
-      step: 'any',
+      autocomplete: 'off',
       value: String(initialRate)
     }
   });
@@ -510,18 +524,25 @@ export function openSessionEditorDialog(options: {
   const rateHint = el('div', { className: 'field-hint' });
   const rateError = el('div', { className: 'field-error' });
 
-  const updateRatePreview = () => {
+  const updateRatePreview = (showError = false) => {
     if (!selectedForeignCurrency) return;
     const spec = getForeignCurrencySpec(selectedForeignCurrency);
     rateUnitPrefix.textContent = `1 ${spec.symbol} =`;
     rateInput.placeholder = String(spec.defaultRateToJpy);
-    const parsed = Number.parseFloat(rateInput.value.trim());
-    if (Number.isFinite(parsed) && parsed > 0) {
-      const normalized = normalizeExchangeRate(parsed);
-      const sample100 = convertForeignToYen(100, normalized);
-      ratePreview.textContent = `換算例: ${formatForeignAmount(100, selectedForeignCurrency)} = ${formatYen(sample100)}`;
-    } else {
+    const raw = rateInput.value;
+    if (isPartialDecimalInput(raw, MAX_EXCHANGE_RATE_INT_DIGITS)) {
+      if (showError) rateError.textContent = '';
       ratePreview.textContent = `目安: ${formatRateLabel(selectedForeignCurrency, spec.defaultRateToJpy)}`;
+    } else {
+      const parsed = parseExchangeRateInput(raw);
+      if (parsed.ok) {
+        if (showError) rateError.textContent = '';
+        const sample100 = convertForeignToYen(100, parsed.value);
+        ratePreview.textContent = `換算例: ${formatForeignAmount(100, selectedForeignCurrency)} = ${formatYen(sample100)}`;
+      } else {
+        if (showError) rateError.textContent = parsed.error;
+        ratePreview.textContent = `目安: ${formatRateLabel(selectedForeignCurrency, spec.defaultRateToJpy)}`;
+      }
     }
     rateHint.textContent =
       existingForeignExpenseCurrencies.size > 0
@@ -530,8 +551,7 @@ export function openSessionEditorDialog(options: {
   };
 
   rateInput.addEventListener('input', () => {
-    rateError.textContent = '';
-    updateRatePreview();
+    updateRatePreview(true);
   });
 
   rateSection.append(
@@ -680,14 +700,13 @@ export function openSessionEditorDialog(options: {
 
         let exchangeRate: number | undefined;
         if (selectedForeignCurrency) {
-          const parsedRate = Number.parseFloat(rateInput.value.trim());
-          const normalized = normalizeExchangeRate(parsedRate);
-          if (!Number.isFinite(parsedRate) || normalized <= 0) {
-            rateError.textContent = '0より大きい為替レートを入力してください';
+          const parsedRate = parseExchangeRateInput(rateInput.value);
+          if (!parsedRate.ok) {
+            rateError.textContent = parsedRate.error;
             rateInput.focus();
             return;
           }
-          exchangeRate = normalized;
+          exchangeRate = parsedRate.value;
         }
 
         modal.close();
@@ -796,7 +815,8 @@ export function openExpenseEditorDialog(options: {
   const amountInput = el('input', {
     className: 'input input-amount',
     attrs: {
-      type: 'number',
+      type: 'text',
+      autocomplete: 'off',
       value: initialAmountValue
     }
   });
@@ -807,7 +827,8 @@ export function openExpenseEditorDialog(options: {
   const conversionPreview = el('div', { className: 'amount-conversion-preview tabular-nums' });
   const amountError = el('div', { className: 'field-error' });
 
-  const updateAmountFieldUI = () => {
+  const updateAmountFieldUI = (showError = false) => {
+    const raw = amountInput.value;
     if (foreignSpec && selectedCurrency === foreignSpec.code && effectiveRate !== undefined) {
       amountLabel.textContent =
         selectedKind === 'repayment'
@@ -816,17 +837,21 @@ export function openExpenseEditorDialog(options: {
       amountPrefix.textContent = foreignSpec.symbol;
       amountWrap.classList.add('has-wide-prefix');
       amountInput.setAttribute('inputmode', 'decimal');
-      amountInput.setAttribute('min', '0.01');
-      amountInput.setAttribute('step', 'any');
       amountInput.setAttribute('placeholder', foreignSpec.sampleAmount);
 
-      const parsed = Number.parseFloat(amountInput.value.trim());
-      const normalized = normalizeForeignAmount(parsed);
-      if (Number.isFinite(parsed) && normalized > 0) {
-        const yen = convertForeignToYen(normalized, effectiveRate);
-        conversionPreview.textContent = `日本円換算: 約 ${formatYen(yen)}（${formatRateLabel(foreignSpec.code, effectiveRate)}）`;
-      } else {
+      if (isPartialDecimalInput(raw, MAX_AMOUNT_INT_DIGITS)) {
+        if (showError) amountError.textContent = '';
         conversionPreview.textContent = `適用レート: ${formatRateLabel(foreignSpec.code, effectiveRate)}`;
+      } else {
+        const parsed = parseForeignAmountInput(raw, foreignSpec.symbol);
+        if (parsed.ok) {
+          if (showError) amountError.textContent = '';
+          const yen = convertForeignToYen(parsed.value, effectiveRate);
+          conversionPreview.textContent = `日本円換算: 約 ${formatYen(yen)}（${formatRateLabel(foreignSpec.code, effectiveRate)}）`;
+        } else {
+          if (showError) amountError.textContent = parsed.error;
+          conversionPreview.textContent = `適用レート: ${formatRateLabel(foreignSpec.code, effectiveRate)}`;
+        }
       }
       conversionPreview.style.display = 'block';
     } else {
@@ -834,16 +859,22 @@ export function openExpenseEditorDialog(options: {
       amountPrefix.textContent = '¥';
       amountWrap.classList.remove('has-wide-prefix');
       amountInput.setAttribute('inputmode', 'numeric');
-      amountInput.setAttribute('min', '1');
-      amountInput.setAttribute('step', '1');
       amountInput.setAttribute('placeholder', '3000');
       conversionPreview.style.display = 'none';
+
+      if (showError) {
+        if (raw.trim().length === 0) {
+          amountError.textContent = '';
+        } else {
+          const parsed = parseYenAmountInput(raw);
+          amountError.textContent = parsed.ok ? '' : parsed.error;
+        }
+      }
     }
   };
 
   amountInput.addEventListener('input', () => {
-    amountError.textContent = '';
-    updateAmountFieldUI();
+    updateAmountFieldUI(true);
   });
 
   const currencyToggleWrap = el('div', {
@@ -1233,24 +1264,23 @@ export function openExpenseEditorDialog(options: {
         let originalAmount: number | undefined;
 
         if (foreignSpec && selectedCurrency === foreignSpec.code && effectiveRate !== undefined) {
-          const parsedForeign = Number.parseFloat(amountInput.value.trim());
-          const normalizedForeign = normalizeForeignAmount(parsedForeign);
-          if (!Number.isFinite(parsedForeign) || normalizedForeign <= 0) {
-            amountError.textContent = `0より大きい金額（${foreignSpec.symbol}）を入力してください`;
+          const parsedForeign = parseForeignAmountInput(amountInput.value, foreignSpec.symbol);
+          if (!parsedForeign.ok) {
+            amountError.textContent = parsedForeign.error;
             amountInput.focus();
             return;
           }
           currency = foreignSpec.code;
-          originalAmount = normalizedForeign;
-          amountYen = convertForeignToYen(normalizedForeign, effectiveRate);
+          originalAmount = parsedForeign.value;
+          amountYen = convertForeignToYen(parsedForeign.value, effectiveRate);
         } else {
-          const parsedYen = Number.parseInt(amountInput.value.trim(), 10);
-          if (!Number.isFinite(parsedYen) || parsedYen <= 0) {
-            amountError.textContent = '1円以上の金額を入力してください';
+          const parsedYen = parseYenAmountInput(amountInput.value);
+          if (!parsedYen.ok) {
+            amountError.textContent = parsedYen.error;
             amountInput.focus();
             return;
           }
-          amountYen = parsedYen;
+          amountYen = parsedYen.value;
         }
         amountError.textContent = '';
 

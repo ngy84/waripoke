@@ -35,20 +35,160 @@ export function getForeignCurrencySpec(code: ForeignCurrencyCode): ForeignCurren
   return FOREIGN_CURRENCY_MAP[code];
 }
 
+export const MAX_EXCHANGE_RATE_INT_DIGITS = 4;
+export const MAX_EXCHANGE_RATE_DEC_DIGITS = 2;
+export const MAX_EXCHANGE_RATE = 9999.99;
+
+export const MAX_AMOUNT_INT_DIGITS = 15;
+export const MAX_AMOUNT_DEC_DIGITS = 2;
+export const MAX_AMOUNT_YEN = 999_999_999_999_999;
+
+export type NumericInputParseResult =
+  | { ok: true; value: number }
+  | { ok: false; error: string };
+
+type DecimalValidationResult =
+  | { ok: true; value: number }
+  | { ok: false; reason: 'empty' | 'format' | 'int-digits' | 'dec-digits' | 'non-positive' };
+
+function validatePositiveDecimalInput(
+  raw: string,
+  maxIntDigits: number,
+  maxDecDigits: number
+): DecimalValidationResult {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+
+  const pattern = maxDecDigits > 0 ? /^\d+(\.\d+)?$/ : /^\d+$/;
+  if (!pattern.test(trimmed)) {
+    return { ok: false, reason: 'format' };
+  }
+
+  const [rawInt, decPart = ''] = trimmed.split('.');
+  const intPart = rawInt.replace(/^0+(?=\d)/, '');
+
+  if (intPart.length > maxIntDigits) {
+    return { ok: false, reason: 'int-digits' };
+  }
+  if (decPart.length > maxDecDigits) {
+    return { ok: false, reason: 'dec-digits' };
+  }
+
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0) {
+    return { ok: false, reason: 'non-positive' };
+  }
+
+  return { ok: true, value };
+}
+
+export function parseExchangeRateInput(raw: string): NumericInputParseResult {
+  const checked = validatePositiveDecimalInput(
+    raw,
+    MAX_EXCHANGE_RATE_INT_DIGITS,
+    MAX_EXCHANGE_RATE_DEC_DIGITS
+  );
+  if (!checked.ok) {
+    if (checked.reason === 'int-digits' || checked.reason === 'dec-digits') {
+      return {
+        ok: false,
+        error: `為替レートは整数部${MAX_EXCHANGE_RATE_INT_DIGITS}桁・小数部${MAX_EXCHANGE_RATE_DEC_DIGITS}桁以内で入力してください`
+      };
+    }
+    return {
+      ok: false,
+      error: `0より大きい為替レートを入力してください（整数部${MAX_EXCHANGE_RATE_INT_DIGITS}桁・小数部${MAX_EXCHANGE_RATE_DEC_DIGITS}桁以内）`
+    };
+  }
+  const normalized = normalizeExchangeRate(checked.value);
+  if (normalized <= 0) {
+    return {
+      ok: false,
+      error: `0より大きい為替レートを入力してください（整数部${MAX_EXCHANGE_RATE_INT_DIGITS}桁・小数部${MAX_EXCHANGE_RATE_DEC_DIGITS}桁以内）`
+    };
+  }
+  return { ok: true, value: normalized };
+}
+
+export function parseYenAmountInput(raw: string): NumericInputParseResult {
+  const checked = validatePositiveDecimalInput(raw, MAX_AMOUNT_INT_DIGITS, 0);
+  if (!checked.ok) {
+    if (checked.reason === 'int-digits') {
+      return {
+        ok: false,
+        error: `金額は整数部${MAX_AMOUNT_INT_DIGITS}桁以内で入力してください`
+      };
+    }
+    return {
+      ok: false,
+      error: `1円以上の整数を入力してください（整数部${MAX_AMOUNT_INT_DIGITS}桁以内）`
+    };
+  }
+  const value = Math.trunc(checked.value);
+  if (value <= 0 || value > MAX_AMOUNT_YEN) {
+    return {
+      ok: false,
+      error: `金額は整数部${MAX_AMOUNT_INT_DIGITS}桁以内で入力してください`
+    };
+  }
+  return { ok: true, value };
+}
+
+export function parseForeignAmountInput(
+  raw: string,
+  currencySymbol?: string
+): NumericInputParseResult {
+  const checked = validatePositiveDecimalInput(
+    raw,
+    MAX_AMOUNT_INT_DIGITS,
+    MAX_AMOUNT_DEC_DIGITS
+  );
+  if (!checked.ok) {
+    if (checked.reason === 'int-digits' || checked.reason === 'dec-digits') {
+      return {
+        ok: false,
+        error: `金額は整数部${MAX_AMOUNT_INT_DIGITS}桁・小数部${MAX_AMOUNT_DEC_DIGITS}桁以内で入力してください`
+      };
+    }
+    const label = currencySymbol ? `（${currencySymbol}）` : '';
+    return {
+      ok: false,
+      error: `0より大きい金額${label}を入力してください（整数部${MAX_AMOUNT_INT_DIGITS}桁・小数部${MAX_AMOUNT_DEC_DIGITS}桁以内）`
+    };
+  }
+  const normalized = normalizeForeignAmount(checked.value);
+  if (normalized <= 0) {
+    const label = currencySymbol ? `（${currencySymbol}）` : '';
+    return {
+      ok: false,
+      error: `0より大きい金額${label}を入力してください`
+    };
+  }
+  return { ok: true, value: Math.min(normalized, MAX_AMOUNT_YEN) };
+}
+
 export function normalizeForeignAmount(amount: number): number {
   if (!Number.isFinite(amount) || amount <= 0) return 0;
-  return Math.round(amount * 100) / 100;
+  if (amount * 100 <= Number.MAX_SAFE_INTEGER) {
+    return Math.round(amount * 100) / 100;
+  }
+  return amount;
 }
 
 export function normalizeExchangeRate(rate: number): number {
   if (!Number.isFinite(rate) || rate <= 0) return 0;
-  return Math.round(rate * 10000) / 10000;
+  const rounded = Math.round(rate * 100) / 100;
+  return Math.min(rounded, MAX_EXCHANGE_RATE);
 }
 
 export function convertForeignToYen(originalAmount: number, rateToJpy: number): number {
   if (!Number.isFinite(originalAmount) || originalAmount <= 0) return 0;
   if (!Number.isFinite(rateToJpy) || rateToJpy <= 0) return 0;
-  return Math.max(1, Math.round(originalAmount * rateToJpy));
+  const converted = Math.round(originalAmount * rateToJpy);
+  if (!Number.isFinite(converted)) return Number.MAX_SAFE_INTEGER;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, converted));
 }
 
 export function isForeignExpense(expense: Pick<Expense, 'currency' | 'originalAmount'>): boolean {

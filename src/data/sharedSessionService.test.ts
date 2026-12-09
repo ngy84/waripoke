@@ -196,8 +196,14 @@ describe('sharedSessionService helpers', () => {
 
     const rateOnly = buildSharedMetaPatch({ exchangeRate: 4.85678 }, 20000);
     expect(rateOnly).toEqual({
-      exchangeRate: 4.8568,
+      exchangeRate: 4.86,
       updatedAt: 20000
+    });
+
+    const cappedRate = buildSharedMetaPatch({ exchangeRate: 12345.67 }, 25000);
+    expect(cappedRate).toEqual({
+      exchangeRate: 9999.99,
+      updatedAt: 25000
     });
 
     const clearCurrency = buildSharedMetaPatch({ foreignCurrency: null }, 30000);

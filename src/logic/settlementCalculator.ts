@@ -27,7 +27,7 @@ const foreignAmountFormatter = new Intl.NumberFormat('ja-JP', {
 });
 const rateFormatter = new Intl.NumberFormat('ja-JP', {
   minimumFractionDigits: 0,
-  maximumFractionDigits: 4
+  maximumFractionDigits: 2
 });
 
 export function calculateSettlement(session: SplitSession): SettlementSummary {

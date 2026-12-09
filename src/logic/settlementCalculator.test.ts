@@ -10,6 +10,10 @@ import {
 import {
   convertForeignToYen,
   getSessionTotalAmountYen,
+  normalizeExchangeRate,
+  parseExchangeRateInput,
+  parseForeignAmountInput,
+  parseYenAmountInput,
   recalculateExpensesForRate,
   type Member,
   type SplitSession
@@ -415,5 +419,53 @@ describe('SettlementCalculator', () => {
     const text = buildShareText(session, summary);
     expect(text).toContain('・夕食: ¥4,000（太郎が立替 / 対象2人）');
     expect(text).toContain('・夜市: NT$200（¥1,000 / 花子が立替 / 対象1人）');
+  });
+
+  it('parseExchangeRateInput / parseYenAmountInput / parseForeignAmountInput: 桁数上限を厳密に検証する', () => {
+    // 為替レート: 整数部4桁・小数部2桁上限
+    expect(parseExchangeRateInput('4.8')).toEqual({ ok: true, value: 4.8 });
+    expect(parseExchangeRateInput('0.01')).toEqual({ ok: true, value: 0.01 });
+    expect(parseExchangeRateInput('9999')).toEqual({ ok: true, value: 9999 });
+    expect(parseExchangeRateInput('9999.99')).toEqual({ ok: true, value: 9999.99 });
+    expect(parseExchangeRateInput('0004.50')).toEqual({ ok: true, value: 4.5 });
+
+    expect(parseExchangeRateInput('0').ok).toBe(false);
+    expect(parseExchangeRateInput('-1').ok).toBe(false);
+    expect(parseExchangeRateInput('0.001').ok).toBe(false);
+    expect(parseExchangeRateInput('4.856').ok).toBe(false);
+    expect(parseExchangeRateInput('10000').ok).toBe(false);
+    expect(parseExchangeRateInput('10000.01').ok).toBe(false);
+    expect(parseExchangeRateInput('1e3').ok).toBe(false);
+
+    expect(normalizeExchangeRate(4.856)).toBe(4.86);
+    expect(normalizeExchangeRate(10000)).toBe(9999.99);
+    expect(normalizeExchangeRate(0.001)).toBe(0);
+
+    // 日本円金額: 整数部15桁上限（小数不可）
+    expect(parseYenAmountInput('1')).toEqual({ ok: true, value: 1 });
+    expect(parseYenAmountInput('999999999999999')).toEqual({
+      ok: true,
+      value: 999_999_999_999_999
+    });
+    expect(parseYenAmountInput('0').ok).toBe(false);
+    expect(parseYenAmountInput('-100').ok).toBe(false);
+    expect(parseYenAmountInput('100.5').ok).toBe(false);
+    expect(parseYenAmountInput('1000000000000000').ok).toBe(false);
+    expect(parseYenAmountInput('1e5').ok).toBe(false);
+
+    // 外貨金額: 整数部15桁・小数部2桁上限
+    expect(parseForeignAmountInput('0.01', 'NT$')).toEqual({ ok: true, value: 0.01 });
+    expect(parseForeignAmountInput('600.25', 'NT$')).toEqual({ ok: true, value: 600.25 });
+    expect(parseForeignAmountInput('999999999999999', 'NT$')).toEqual({
+      ok: true,
+      value: 999_999_999_999_999
+    });
+    expect(parseForeignAmountInput('999999999999999.99', 'NT$').ok).toBe(true);
+    expect(parseForeignAmountInput('0', 'NT$').ok).toBe(false);
+    expect(parseForeignAmountInput('-10', 'NT$').ok).toBe(false);
+    expect(parseForeignAmountInput('100.123', 'NT$').ok).toBe(false);
+    expect(parseForeignAmountInput('1000000000000000', 'NT$').ok).toBe(false);
+    expect(parseForeignAmountInput('1000000000000000.01', 'NT$').ok).toBe(false);
+    expect(parseForeignAmountInput('1e10', 'NT$').ok).toBe(false);
   });
 });
