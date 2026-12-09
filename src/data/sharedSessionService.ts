@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   doc,
   onSnapshot,
@@ -15,12 +17,14 @@ import {
   isRepaymentExpense,
   normalizeExchangeRate,
   normalizeForeignAmount,
+  recalculateExpensesForRate,
   roundingUnitFromStep,
   type CurrencyCode,
   type Expense,
   type ExpenseKind,
   type ForeignCurrencyCode,
   type Member,
+  type RoundingUnit,
   type SplitSession
 } from '../model/types';
 import { getFirebaseServices } from './firebaseClient';
@@ -327,19 +331,156 @@ export function subscribeSharedSession(
   };
 }
 
+export interface SharedMetaPatch {
+  title?: string;
+  members?: Member[];
+  roundingUnit?: RoundingUnit;
+  settledTransferKeys?: string[];
+  isArchived?: boolean;
+  /** 明示的に null を渡すと外貨設定を解除する */
+  foreignCurrency?: ForeignCurrencyCode | null;
+  /** 明示的に null を渡すと為替レートを解除する */
+  exchangeRate?: number | null;
+}
+
+/**
+ * 編集中に他メンバーが行った変更（メンバー追加・名前変更・使用中メンバー追加）を失わないよう
+ * 開いた時点・編集結果・最新の 3 つをマージする純粋ヘルパー。
+ */
+export function mergeEditedMembers(
+  initialMembers: readonly Member[],
+  editedMembers: readonly Member[],
+  latestMembers: readonly Member[],
+  latestExpenses: readonly Expense[] = []
+): Member[] {
+  const initialMap = new Map(initialMembers.map((m) => [m.id, m]));
+  const latestMap = new Map(latestMembers.map((m) => [m.id, m]));
+  const editedIds = new Set(editedMembers.map((m) => m.id));
+
+  // 自分が編集している間に他の人が名前変更したメンバーについて、自分が名前を触っていなければ最新名を採用
+  const merged: Member[] = editedMembers.map((member) => {
+    const initial = initialMap.get(member.id);
+    const latest = latestMap.get(member.id);
+    if (
+      initial &&
+      latest &&
+      member.name === initial.name &&
+      latest.name !== initial.name
+    ) {
+      return { id: member.id, name: latest.name };
+    }
+    return { id: member.id, name: member.name };
+  });
+
+  // 最新の記録で使われているメンバー ID を収集（編集中に他人が記録追加したメンバーの誤削除を防ぐ）
+  const usedInLatestExpenses = new Set<string>();
+  for (const exp of latestExpenses) {
+    usedInLatestExpenses.add(exp.payerId);
+    for (const pid of exp.participantIds) {
+      usedInLatestExpenses.add(pid);
+    }
+  }
+
+  // 編集中に他人が新しく追加したメンバー、または最新記録で参照されるようになったメンバーを保持
+  for (const latest of latestMembers) {
+    if (editedIds.has(latest.id)) continue;
+    if (!initialMap.has(latest.id) || usedInLatestExpenses.has(latest.id)) {
+      merged.push({ id: latest.id, name: latest.name });
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Firestore の updateDoc 向け部分更新ペイロードを構築する（undefined を一切含めない）。
+ */
+export function buildSharedMetaPatch(
+  patch: SharedMetaPatch,
+  now = Date.now()
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    updatedAt: now
+  };
+  if (patch.title !== undefined) {
+    payload.title = patch.title;
+  }
+  if (patch.members !== undefined) {
+    payload.members = patch.members.map((m) => ({ id: m.id, name: m.name }));
+  }
+  if (patch.roundingUnit !== undefined) {
+    payload.roundingStep = patch.roundingUnit;
+  }
+  if (patch.settledTransferKeys !== undefined) {
+    payload.settledTransferKeys = [...patch.settledTransferKeys];
+  }
+  if (patch.isArchived !== undefined) {
+    payload.isArchived = patch.isArchived;
+  }
+  if (patch.foreignCurrency !== undefined) {
+    if (patch.foreignCurrency === null) {
+      payload.foreignCurrency = null;
+      payload.exchangeRate = null;
+    } else {
+      payload.foreignCurrency = patch.foreignCurrency;
+      if (
+        typeof patch.exchangeRate === 'number' &&
+        Number.isFinite(patch.exchangeRate) &&
+        patch.exchangeRate > 0
+      ) {
+        payload.exchangeRate = normalizeExchangeRate(patch.exchangeRate);
+      } else if (patch.exchangeRate === null) {
+        payload.exchangeRate = null;
+      }
+    }
+  } else if (patch.exchangeRate !== undefined) {
+    if (
+      typeof patch.exchangeRate === 'number' &&
+      Number.isFinite(patch.exchangeRate) &&
+      patch.exchangeRate > 0
+    ) {
+      payload.exchangeRate = normalizeExchangeRate(patch.exchangeRate);
+    } else if (patch.exchangeRate === null) {
+      payload.exchangeRate = null;
+    }
+  }
+  return payload;
+}
+
+/**
+ * 為替レート更新時に Firestore 側の amountYen を更新する必要がある外貨記録だけを抽出する。
+ */
+export function collectRecalculatedForeignExpenses(
+  expenses: readonly Expense[],
+  foreignCurrency: ForeignCurrencyCode | undefined,
+  exchangeRate: number | undefined
+): Expense[] {
+  if (!foreignCurrency || typeof exchangeRate !== 'number' || exchangeRate <= 0) {
+    return [];
+  }
+  const recalculated = recalculateExpensesForRate(
+    expenses,
+    foreignCurrency,
+    exchangeRate
+  );
+  const changed: Expense[] = [];
+  for (let i = 0; i < expenses.length; i++) {
+    const prev = expenses[i];
+    const next = recalculated[i];
+    if (
+      prev.currency === foreignCurrency &&
+      Math.trunc(prev.amountYen) !== Math.trunc(next.amountYen)
+    ) {
+      changed.push(next);
+    }
+  }
+  return changed;
+}
+
 export async function updateSharedSessionMeta(
   shareId: string,
-  session: Pick<
-    SplitSession,
-    | 'title'
-    | 'members'
-    | 'roundingUnit'
-    | 'settledTransferKeys'
-    | 'isArchived'
-    | 'createdAt'
-    | 'foreignCurrency'
-    | 'exchangeRate'
-  >
+  patch: SharedMetaPatch,
+  expensesToSync: readonly Expense[] = []
 ): Promise<void> {
   const services = getFirebaseServices();
   if (!services) {
@@ -347,24 +488,46 @@ export async function updateSharedSessionMeta(
   }
 
   const metaRef = doc(services.db, 'sharedSessions', shareId);
-  const effectiveRate = getEffectiveExchangeRate(session);
-  const meta: PersistedSharedMeta = {
-    id: shareId,
-    title: session.title,
-    roundingStep: session.roundingUnit,
-    isArchived: session.isArchived,
-    createdAt: session.createdAt,
-    updatedAt: Date.now(),
-    members: session.members.map((m) => ({ id: m.id, name: m.name })),
-    settledTransferKeys: [...session.settledTransferKeys],
-    foreignCurrency: session.foreignCurrency ?? null,
-    exchangeRate:
-      session.foreignCurrency && effectiveRate !== undefined
-        ? normalizeExchangeRate(effectiveRate)
-        : null,
-    shareVersion: 1
-  };
-  await setDoc(metaRef, meta, { merge: true });
+  const metaPatch = buildSharedMetaPatch(patch);
+
+  if (expensesToSync.length === 0) {
+    await updateDoc(metaRef, metaPatch);
+    return;
+  }
+
+  // 親メタの更新と外貨記録の円換算額更新をチャンクバッチで反映（1チャンク最大450件）
+  const chunkSize = FIRESTORE_BATCH_LIMIT - 1;
+  for (let i = 0; i < expensesToSync.length; i += chunkSize) {
+    const chunk = expensesToSync.slice(i, i + chunkSize);
+    const batch = writeBatch(services.db);
+    if (i === 0) {
+      batch.update(metaRef, metaPatch);
+    }
+    for (const expense of chunk) {
+      const expRef = doc(services.db, 'sharedSessions', shareId, 'expenses', expense.id);
+      batch.update(expRef, { amountYen: Math.trunc(expense.amountYen) });
+    }
+    await batch.commit();
+  }
+}
+
+export async function toggleSharedTransferSettled(
+  shareId: string,
+  transferKey: string,
+  settled: boolean
+): Promise<void> {
+  const services = getFirebaseServices();
+  if (!services) {
+    throw new Error('Firebase 設定が未完了です');
+  }
+
+  const metaRef = doc(services.db, 'sharedSessions', shareId);
+  await updateDoc(metaRef, {
+    settledTransferKeys: settled
+      ? arrayUnion(transferKey)
+      : arrayRemove(transferKey),
+    updatedAt: Date.now()
+  });
 }
 
 export async function upsertSharedExpense(

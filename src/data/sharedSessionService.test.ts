@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildSharedMetaPatch,
   buildShareUrl,
+  collectRecalculatedForeignExpenses,
   composeSharedSession,
   generateShareId,
+  mergeEditedMembers,
   parseSharedExpense,
   serializeSharedExpense
 } from './sharedSessionService';
@@ -135,5 +138,114 @@ describe('sharedSessionService helpers', () => {
     expect(parsed?.kind).toBe('repayment');
     expect(parsed?.payerId).toBe('m2');
     expect(parsed?.participantIds).toEqual(['m1']);
+  });
+
+  it('mergeEditedMembers は編集中に他メンバーが行った追加・改名・参照中メンバーを保護する', () => {
+    const initial = [
+      { id: 'm1', name: '太郎' },
+      { id: 'm2', name: '花子' },
+      { id: 'm3', name: '健' }
+    ];
+    // 編集中に他人が m2 を「花子(改)」へ変更し、新メンバー m4 を追加。さらに m3 を含む記録も追加された
+    const latest = [
+      { id: 'm1', name: '太郎' },
+      { id: 'm2', name: '花子(改)' },
+      { id: 'm3', name: '健' },
+      { id: 'm4', name: '美咲' }
+    ];
+    const latestExpenses = [
+      {
+        id: 'e1',
+        title: 'ランチ',
+        amountYen: 3000,
+        payerId: 'm1',
+        participantIds: ['m1', 'm3'],
+        memo: '',
+        createdAt: 100
+      }
+    ];
+    // 自分は m1 を「太郎(編)」へ改名し、m3 を削除、新メンバー m5 を追加した
+    const edited = [
+      { id: 'm1', name: '太郎(編)' },
+      { id: 'm2', name: '花子' },
+      { id: 'm5', name: '翔' }
+    ];
+
+    const merged = mergeEditedMembers(initial, edited, latest, latestExpenses);
+    expect(merged).toEqual([
+      { id: 'm1', name: '太郎(編)' },
+      { id: 'm2', name: '花子(改)' },
+      { id: 'm5', name: '翔' },
+      { id: 'm3', name: '健' },
+      { id: 'm4', name: '美咲' }
+    ]);
+
+    // 記録に使われていないメンバーの明示的削除は反映される
+    const mergedWithoutExpense = mergeEditedMembers(initial, edited, latest, []);
+    expect(mergedWithoutExpense.map((m) => m.id)).toEqual(['m1', 'm2', 'm5', 'm4']);
+  });
+
+  it('buildSharedMetaPatch は変更フィールドのみを含み undefined を含めない', () => {
+    const roundingOnly = buildSharedMetaPatch({ roundingUnit: 10 }, 12345);
+    expect(roundingOnly).toEqual({
+      roundingStep: 10,
+      updatedAt: 12345
+    });
+    expect('settledTransferKeys' in roundingOnly).toBe(false);
+    expect('members' in roundingOnly).toBe(false);
+
+    const rateOnly = buildSharedMetaPatch({ exchangeRate: 4.85678 }, 20000);
+    expect(rateOnly).toEqual({
+      exchangeRate: 4.8568,
+      updatedAt: 20000
+    });
+
+    const clearCurrency = buildSharedMetaPatch({ foreignCurrency: null }, 30000);
+    expect(clearCurrency).toEqual({
+      foreignCurrency: null,
+      exchangeRate: null,
+      updatedAt: 30000
+    });
+  });
+
+  it('collectRecalculatedForeignExpenses はレート変更で円換算額が変わる外貨記録だけを抽出する', () => {
+    const expenses = [
+      {
+        id: 'e-jpy',
+        title: '航空券',
+        amountYen: 20000,
+        payerId: 'm1',
+        participantIds: ['m1', 'm2'],
+        memo: '',
+        createdAt: 100
+      },
+      {
+        id: 'e-twd-changed',
+        title: '小籠包',
+        amountYen: 2880,
+        currency: 'TWD' as const,
+        originalAmount: 600,
+        payerId: 'm2',
+        participantIds: ['m1', 'm2'],
+        memo: '',
+        createdAt: 200
+      },
+      {
+        id: 'e-twd-same',
+        title: 'お茶',
+        amountYen: 500,
+        currency: 'TWD' as const,
+        originalAmount: 100,
+        payerId: 'm1',
+        participantIds: ['m1', 'm2'],
+        memo: '',
+        createdAt: 300
+      }
+    ];
+
+    const changed = collectRecalculatedForeignExpenses(expenses, 'TWD', 5.0);
+    expect(changed).toHaveLength(1);
+    expect(changed[0].id).toBe('e-twd-changed');
+    expect(changed[0].amountYen).toBe(3000);
   });
 });

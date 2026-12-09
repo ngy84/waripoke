@@ -26,7 +26,7 @@
 - `src/data/sessionRepository.test.ts` — 永続化レイヤーの単体テスト（Vitest）
 - `src/data/sessionSyncMerge.ts` — 初回ログイン時のローカル＆クラウド統合マージ純粋ロジック
 - `src/data/sessionSyncMerge.test.ts` — 同期マージロジックの単体テスト（Vitest）
-- `src/data/sharedSessionService.ts` — 招待 URL による共有セッション（`sharedSessions/{shareId}` + `expenses` サブコレクション）の公開・リアルタイム購読・編集
+- `src/data/sharedSessionService.ts` — 招待 URL による共有セッション（`sharedSessions/{shareId}` + `expenses` サブコレクション）の公開・リアルタイム購読・部分更新・3-way メンバーマージ・外貨換算同期
 - `src/data/sharedSessionService.test.ts` — 共有セッションシリアライズ・合成の単体テスト（Vitest）
 - `src/data/firebaseClient.ts` — Firebase（Auth / Firestore 永続キャッシュ）の遅延初期化（未設定時は安全に無効化）
 - `src/data/cloudSyncManager.ts` — Google ログイン・ログアウト、Firestore リアルタイム同期、オフライン待機制御
@@ -62,6 +62,7 @@
    - 未ログイン時や Firebase 環境変数未設定時でも、ローカルのみでオフライン完結動作する設計を維持する（Google 連携・招待 URL 共同編集は任意オプトイン）。
    - `localStorage` および Firestore の JSON スキーマ拡張時は既存保存データ・`firestore.rules`（`amountYen` は正の整数、`title` は非空等）との後方互換を維持し、破損・不正データでもクラッシュせず復旧できるようにする。
    - Firestore へ書き込むオブジェクトに `undefined` 値を含めないこと。
+   - 共有セッションのメタ更新は変更フィールドのみの部分更新（`buildSharedMetaPatch` / `updateDoc`）とし、精算済みチェックは `arrayUnion` / `arrayRemove`、メンバー編集は 3-way マージ（`mergeEditedMembers`）で他の人の同時変更を上書きしないこと。また為替レート変更時は外貨 `expenses` サブコレクションの `amountYen` も同時にバッチ更新すること。
 5. **PWA・公開パス・モバイル UX 互換性**
    - `vite.config.ts` の `base: './'` とマニフェストの `start_url: './'`, `scope: './'` を維持し、サブパス配信（GitHub Pages 等）を壊さないこと。
    - スマホ操作時の不要なズームを防ぐため、モバイル幅での入力要素は `font-size: 16px` 以上、`touch-action: manipulation`、`index.html` の `viewport` 設定を維持すること。

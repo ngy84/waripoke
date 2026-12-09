@@ -1,7 +1,9 @@
 import type { CloudSyncManager } from '../data/cloudSyncManager';
 import type { SessionRepository } from '../data/sessionRepository';
 import {
+  collectRecalculatedForeignExpenses,
   formatSharedError,
+  mergeEditedMembers,
   updateSharedSessionMeta
 } from '../data/sharedSessionService';
 import { getEffectiveTheme, toggleTheme } from '../data/themePreference';
@@ -11,6 +13,7 @@ import {
   getEffectiveExchangeRate,
   getForeignCurrencySpec,
   getSessionTotalAmountYen,
+  isForeignExpense,
   isRepaymentExpense,
   recalculateExpensesForRate,
   type SplitSession
@@ -383,30 +386,72 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
             {
               label: '設定・メンバー編集',
               onSelect: () => {
+                const initialMembers = session.members.map((m) => ({ ...m }));
                 openSessionEditorDialog({
                   existing: session,
                   onSave: ({ title, members, roundingUnit, foreignCurrency, exchangeRate }) => {
-                    const nextBase: SplitSession = {
-                      ...session,
-                      title,
+                    const latest = repository.getSession(session.id) ?? session;
+                    const mergedMembers = mergeEditedMembers(
+                      initialMembers,
                       members,
+                      latest.members,
+                      latest.expenses
+                    );
+                    const latestForeignCurrencies = new Set(
+                      latest.expenses
+                        .filter((e) => isForeignExpense(e) && e.currency)
+                        .map((e) => e.currency!)
+                    );
+                    let nextForeignCurrency = foreignCurrency;
+                    let nextExchangeRate = exchangeRate;
+                    if (
+                      latestForeignCurrencies.size > 0 &&
+                      (!nextForeignCurrency || !latestForeignCurrencies.has(nextForeignCurrency))
+                    ) {
+                      nextForeignCurrency = latest.foreignCurrency;
+                      nextExchangeRate = getEffectiveExchangeRate(latest);
+                      showToast('外貨記録が追加されたため通貨設定を維持しました');
+                    }
+
+                    const expensesToSync = collectRecalculatedForeignExpenses(
+                      latest.expenses,
+                      nextForeignCurrency,
+                      nextExchangeRate
+                    );
+                    const nextBase: SplitSession = {
+                      ...latest,
+                      title,
+                      members: mergedMembers,
                       roundingUnit,
                       expenses: recalculateExpensesForRate(
-                        session.expenses,
-                        foreignCurrency,
-                        exchangeRate
+                        latest.expenses,
+                        nextForeignCurrency,
+                        nextExchangeRate
                       )
                     };
-                    if (foreignCurrency && exchangeRate !== undefined) {
-                      nextBase.foreignCurrency = foreignCurrency;
-                      nextBase.exchangeRate = exchangeRate;
+                    if (nextForeignCurrency && nextExchangeRate !== undefined) {
+                      nextBase.foreignCurrency = nextForeignCurrency;
+                      nextBase.exchangeRate = nextExchangeRate;
                     } else {
                       delete nextBase.foreignCurrency;
                       delete nextBase.exchangeRate;
                     }
                     const updated = repository.upsertSession(nextBase);
                     if (updated.sharedId) {
-                      void updateSharedSessionMeta(updated.sharedId, updated).catch((err) => {
+                      void updateSharedSessionMeta(
+                        updated.sharedId,
+                        {
+                          title,
+                          members: mergedMembers,
+                          roundingUnit,
+                          foreignCurrency: nextForeignCurrency ?? null,
+                          exchangeRate:
+                            nextForeignCurrency && nextExchangeRate !== undefined
+                              ? nextExchangeRate
+                              : null
+                        },
+                        expensesToSync
+                      ).catch((err) => {
                         showToast(formatSharedError(err));
                       });
                     }
@@ -418,12 +463,16 @@ export function renderSessionListView(options: SessionListViewOptions): ViewHand
             {
               label: session.isArchived ? '進行中に戻す' : '完了（アーカイブ）にする',
               onSelect: () => {
+                const latest = repository.getSession(session.id) ?? session;
+                const nextArchived = !latest.isArchived;
                 const updated = repository.upsertSession({
-                  ...session,
-                  isArchived: !session.isArchived
+                  ...latest,
+                  isArchived: nextArchived
                 });
                 if (updated.sharedId) {
-                  void updateSharedSessionMeta(updated.sharedId, updated).catch((err) => {
+                  void updateSharedSessionMeta(updated.sharedId, {
+                    isArchived: nextArchived
+                  }).catch((err) => {
                     showToast(formatSharedError(err));
                   });
                 }

@@ -1,10 +1,14 @@
 import type { SessionRepository } from '../data/sessionRepository';
 import {
+  collectRecalculatedForeignExpenses,
   deleteSharedExpense,
   formatSharedError,
+  mergeEditedMembers,
   subscribeSharedSession,
+  toggleSharedTransferSettled,
   updateSharedSessionMeta,
-  upsertSharedExpense
+  upsertSharedExpense,
+  type SharedMetaPatch
 } from '../data/sharedSessionService';
 import {
   buildShareText,
@@ -152,7 +156,22 @@ export function renderSessionDetailView(
     root.replaceChildren(el('div', { className: 'app-shell' }, [stickyHeader, main]));
   };
 
-  const persistMeta = (next: SplitSession) => {
+  const getLatestSession = (): SplitSession | null => {
+    if (sharedId) return session;
+    if (sessionId) {
+      const latest = repository.getSession(sessionId);
+      if (latest) {
+        session = latest;
+      }
+    }
+    return session;
+  };
+
+  const persistMeta = (
+    next: SplitSession,
+    sharedPatch: SharedMetaPatch,
+    expensesToSync: readonly Expense[] = []
+  ) => {
     if (sharedId) {
       const optimistic: SplitSession = {
         ...next,
@@ -162,7 +181,36 @@ export function renderSessionDetailView(
       session = optimistic;
       repository.syncSharedBookmark(optimistic);
       render();
-      void updateSharedSessionMeta(sharedId, optimistic).catch((err) => {
+      void updateSharedSessionMeta(sharedId, sharedPatch, expensesToSync).catch((err) => {
+        showToast(formatSharedError(err));
+      });
+    } else {
+      session = repository.upsertSession(next);
+      render();
+    }
+  };
+
+  const persistToggleSettled = (transferKey: string) => {
+    const latest = getLatestSession();
+    if (!latest) return;
+    const nextSet = new Set(latest.settledTransferKeys);
+    const settled = !nextSet.has(transferKey);
+    if (settled) {
+      nextSet.add(transferKey);
+    } else {
+      nextSet.delete(transferKey);
+    }
+    const next: SplitSession = {
+      ...latest,
+      settledTransferKeys: Array.from(nextSet),
+      updatedAt: Date.now()
+    };
+
+    if (sharedId) {
+      session = { ...next, sharedId };
+      repository.syncSharedBookmark(session);
+      render();
+      void toggleSharedTransferSettled(sharedId, transferKey, settled).catch((err) => {
         showToast(formatSharedError(err));
       });
     } else {
@@ -172,12 +220,13 @@ export function renderSessionDetailView(
   };
 
   const persistUpsertExpense = (expense: Expense, isEdit: boolean) => {
-    if (!session) return;
+    const latest = getLatestSession();
+    if (!latest) return;
     const updatedExpenses = isEdit
-      ? session.expenses.map((item) => (item.id === expense.id ? expense : item))
-      : [...session.expenses, expense];
+      ? latest.expenses.map((item) => (item.id === expense.id ? expense : item))
+      : [...latest.expenses, expense];
     const next: SplitSession = {
-      ...session,
+      ...latest,
       expenses: updatedExpenses,
       updatedAt: Date.now()
     };
@@ -196,10 +245,11 @@ export function renderSessionDetailView(
   };
 
   const persistDeleteExpense = (target: Expense) => {
-    if (!session) return;
+    const latest = getLatestSession();
+    if (!latest) return;
     const next: SplitSession = {
-      ...session,
-      expenses: session.expenses.filter((item) => item.id !== target.id),
+      ...latest,
+      expenses: latest.expenses.filter((item) => item.id !== target.id),
       updatedAt: Date.now()
     };
 
@@ -217,38 +267,83 @@ export function renderSessionDetailView(
   };
 
   const openSessionEditor = () => {
-    if (!session) return;
-    const current = session;
+    const current = getLatestSession();
+    if (!current) return;
+    const initialMembers = current.members.map((m) => ({ ...m }));
     openSessionEditorDialog({
       existing: current,
       onSave: ({ title, members, roundingUnit, foreignCurrency, exchangeRate }) => {
-        const next: SplitSession = {
-          ...current,
-          title,
+        const latest = getLatestSession();
+        if (!latest) return;
+
+        const mergedMembers = mergeEditedMembers(
+          initialMembers,
           members,
+          latest.members,
+          latest.expenses
+        );
+
+        const latestForeignCurrencies = new Set(
+          latest.expenses
+            .filter((e) => isForeignExpense(e) && e.currency)
+            .map((e) => e.currency!)
+        );
+        let nextForeignCurrency = foreignCurrency;
+        let nextExchangeRate = exchangeRate;
+        if (
+          latestForeignCurrencies.size > 0 &&
+          (!nextForeignCurrency || !latestForeignCurrencies.has(nextForeignCurrency))
+        ) {
+          nextForeignCurrency = latest.foreignCurrency;
+          nextExchangeRate = getEffectiveExchangeRate(latest);
+          showToast('外貨記録が追加されたため通貨設定を維持しました');
+        }
+
+        const expensesToSync = collectRecalculatedForeignExpenses(
+          latest.expenses,
+          nextForeignCurrency,
+          nextExchangeRate
+        );
+        const next: SplitSession = {
+          ...latest,
+          title,
+          members: mergedMembers,
           roundingUnit,
           expenses: recalculateExpensesForRate(
-            current.expenses,
-            foreignCurrency,
-            exchangeRate
+            latest.expenses,
+            nextForeignCurrency,
+            nextExchangeRate
           )
         };
-        if (foreignCurrency && exchangeRate !== undefined) {
-          next.foreignCurrency = foreignCurrency;
-          next.exchangeRate = exchangeRate;
+        if (nextForeignCurrency && nextExchangeRate !== undefined) {
+          next.foreignCurrency = nextForeignCurrency;
+          next.exchangeRate = nextExchangeRate;
         } else {
           delete next.foreignCurrency;
           delete next.exchangeRate;
           lastUsedCurrency = undefined;
         }
-        persistMeta(next);
+        persistMeta(
+          next,
+          {
+            title,
+            members: mergedMembers,
+            roundingUnit,
+            foreignCurrency: nextForeignCurrency ?? null,
+            exchangeRate:
+              nextForeignCurrency && nextExchangeRate !== undefined
+                ? nextExchangeRate
+                : null
+          },
+          expensesToSync
+        );
       }
     });
   };
 
   const openRateEditor = () => {
-    if (!session || !session.foreignCurrency) return;
-    const current = session;
+    const current = getLatestSession();
+    if (!current || !current.foreignCurrency) return;
     const foreignCurrency = current.foreignCurrency;
     const currentRate = getEffectiveExchangeRate(current);
     if (!foreignCurrency || currentRate === undefined) return;
@@ -262,27 +357,42 @@ export function renderSessionDetailView(
       currentRate,
       foreignExpenseCount,
       onSave: (newRate) => {
-        persistMeta({
-          ...current,
-          exchangeRate: newRate,
-          expenses: recalculateExpensesForRate(
-            current.expenses,
-            foreignCurrency,
-            newRate
-          )
-        });
-        showToast(`為替レートを ${formatRateLabel(foreignCurrency, newRate)} に更新しました`);
+        const latest = getLatestSession();
+        if (!latest || !latest.foreignCurrency) return;
+        const activeForeignCurrency = latest.foreignCurrency;
+        const expensesToSync = collectRecalculatedForeignExpenses(
+          latest.expenses,
+          activeForeignCurrency,
+          newRate
+        );
+        persistMeta(
+          {
+            ...latest,
+            exchangeRate: newRate,
+            expenses: recalculateExpensesForRate(
+              latest.expenses,
+              activeForeignCurrency,
+              newRate
+            )
+          },
+          { exchangeRate: newRate },
+          expensesToSync
+        );
+        showToast(
+          `為替レートを ${formatRateLabel(activeForeignCurrency, newRate)} に更新しました`
+        );
       }
     });
   };
 
   const openShareDialog = () => {
-    if (!session) return;
-    const current = session;
+    const current = getLatestSession();
+    if (!current) return;
     openShareSessionDialog({
       session: current,
       onPublished: (newShareId) => {
-        const updated = repository.upsertSession({ ...current, sharedId: newShareId });
+        const latest = getLatestSession() ?? current;
+        const updated = repository.upsertSession({ ...latest, sharedId: newShareId });
         session = updated;
         onNavigateShared(newShareId);
       }
@@ -401,8 +511,10 @@ export function renderSessionDetailView(
             {
               label: current.isArchived ? '進行中に戻す' : '完了（アーカイブ）にする',
               onSelect: () => {
-                const next = !current.isArchived;
-                persistMeta({ ...current, isArchived: next });
+                const latest = getLatestSession();
+                if (!latest) return;
+                const next = !latest.isArchived;
+                persistMeta({ ...latest, isArchived: next }, { isArchived: next });
                 showToast(next ? '完了（アーカイブ）にしました' : '進行中に戻しました');
               }
             },
@@ -604,10 +716,14 @@ export function renderSessionDetailView(
               className: 'hero-pill-btn',
               attrs: { type: 'button' },
               onClick: () => {
+                const currentForPicker = getLatestSession();
+                if (!currentForPicker) return;
                 openRoundingPickerDialog({
-                  current: current.roundingUnit,
+                  current: currentForPicker.roundingUnit,
                   onSelect: (unit) => {
-                    persistMeta({ ...current, roundingUnit: unit });
+                    const latest = getLatestSession();
+                    if (!latest) return;
+                    persistMeta({ ...latest, roundingUnit: unit }, { roundingUnit: unit });
                   }
                 });
               }
@@ -946,7 +1062,9 @@ export function renderSessionDetailView(
             text: 'このセッションを完了（アーカイブ）にする',
             attrs: { type: 'button' },
             onClick: () => {
-              persistMeta({ ...current, isArchived: true });
+              const latest = getLatestSession();
+              if (!latest) return;
+              persistMeta({ ...latest, isArchived: true }, { isArchived: true });
               showToast('セッションを完了（アーカイブ）にしました');
             }
           })
@@ -994,13 +1112,7 @@ export function renderSessionDetailView(
             : '未精算';
 
         const toggleSettled = () => {
-          const next = new Set(current.settledTransferKeys);
-          if (next.has(transfer.key)) {
-            next.delete(transfer.key);
-          } else {
-            next.add(transfer.key);
-          }
-          persistMeta({ ...current, settledTransferKeys: Array.from(next) });
+          persistToggleSettled(transfer.key);
         };
 
         const checkBox = el(

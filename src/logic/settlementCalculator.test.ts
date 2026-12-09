@@ -378,4 +378,42 @@ describe('SettlementCalculator', () => {
     expect(overpaid.transfers[0].displayAmountYen).toBe(2000);
     expect(overpaid.balances.reduce((acc, item) => acc + item.netYen, 0)).toBe(0);
   });
+
+  it('buildShareText: 削除済み・重複メンバーを除いた有効対象人数を表示する', () => {
+    const a: Member = { id: 'a', name: '太郎' };
+    const b: Member = { id: 'b', name: '花子' };
+    const session = createBaseSession({
+      title: 'テスト旅行',
+      members: [a, b],
+      foreignCurrency: 'TWD',
+      exchangeRate: 5,
+      expenses: [
+        {
+          id: 'e1',
+          title: '夕食',
+          amountYen: 4000,
+          payerId: a.id,
+          participantIds: [a.id, b.id, b.id, 'removed-member'],
+          memo: '',
+          createdAt: 100
+        },
+        {
+          id: 'e2',
+          title: '夜市',
+          amountYen: 1000,
+          currency: 'TWD',
+          originalAmount: 200,
+          payerId: b.id,
+          participantIds: [a.id, 'removed-member'],
+          memo: '',
+          createdAt: 200
+        }
+      ]
+    });
+
+    const summary = calculateSettlement(session);
+    const text = buildShareText(session, summary);
+    expect(text).toContain('・夕食: ¥4,000（太郎が立替 / 対象2人）');
+    expect(text).toContain('・夜市: NT$200（¥1,000 / 花子が立替 / 対象1人）');
+  });
 });

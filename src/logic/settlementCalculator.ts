@@ -248,17 +248,20 @@ export function buildShareText(
     for (const e of sortedExpenses) {
       const payer = memberMap.get(e.payerId)?.name ?? '不明';
       const resolvedYen = resolveExpenseAmountYen(e, session);
+      const validParticipantCount = Array.from(new Set(e.participantIds)).filter((id) =>
+        memberMap.has(id)
+      ).length;
       if (
         isForeignCurrencyCode(e.currency) &&
         typeof e.originalAmount === 'number' &&
         e.originalAmount > 0
       ) {
         lines.push(
-          `・${e.title}: ${formatForeignAmount(e.originalAmount, e.currency)}（${formatYen(resolvedYen)} / ${payer}が立替 / 対象${e.participantIds.length}人）`
+          `・${e.title}: ${formatForeignAmount(e.originalAmount, e.currency)}（${formatYen(resolvedYen)} / ${payer}が立替 / 対象${validParticipantCount}人）`
         );
       } else {
         lines.push(
-          `・${e.title}: ${formatYen(resolvedYen)}（${payer}が立替 / 対象${e.participantIds.length}人）`
+          `・${e.title}: ${formatYen(resolvedYen)}（${payer}が立替 / 対象${validParticipantCount}人）`
         );
       }
     }
